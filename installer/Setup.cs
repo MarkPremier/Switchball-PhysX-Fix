@@ -110,7 +110,7 @@ static class Convert07 {
 
 // ---------------------------------------------------------------- install, remove
 class Mod {
-    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.0";
+    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.1";
     const string TestedExe = "41ecfee8cc01abe478d58af17ef562d38ef8b8636322a3e8091a216e93a422b2";
     static readonly string[] Levels = { "caveworld5", "cloudworld5", "iceworld6", "lavaworld4" }, Worlds = { "cave", "cloud", "ice", "lava" }, LevelHash = {
         "51464cb57c083d2dcfa0d65d6a6f30018162dd5b59fb00235c6426540c424f07", "15d5e308ae7f43d5c654f27187fe7f7996a6480702126f1a71bdcb7ca09b533c", "0317746f2f35f3c067d7e1a999dbca74360f6de176eac697328f662c8e35e357", "459771459e554b35a3567a6d12661a0f4fa3f22aa9abbfe3f6fc39d3fdbf1ab4" };
@@ -129,10 +129,16 @@ class Mod {
     public static uint Crc(string s) { uint c = ~0u; foreach (byte x in L1.GetBytes(s)) { c ^= x; for (int i = 0; i < 8; i++) c = (c & 1) != 0 ? c >> 1 ^ 0xEDB88320 : c >> 1; } return ~c; }
     public bool Tested { get { return Sha(File.ReadAllBytes(P("switchball.exe"))) == TestedExe; } }
     void Closed() { foreach (var p in Process.GetProcessesByName("switchball")) { string f = null; try { f = p.MainModule.FileName; } catch (Exception) { } if (f == null || string.Equals(f, P("switchball.exe"), StringComparison.OrdinalIgnoreCase)) throw new Stop("Close Switchball HD first."); } }
-    static byte[] Dll() { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("PhysXLoader64.dll")) { var m = new MemoryStream(); s.CopyTo(m); return m.ToArray(); } }
 
+    // Loading screen pictures: pictures/physx_load_<world>.png, as many as there are. A bonus level without one shows the world's own.
+    const string Glass = "data/rmlui/loadscreen_glass.rcss";
+    static byte[] Res(string name) { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) { if (s == null) return null; var m = new MemoryStream(); s.CopyTo(m); return m.ToArray(); } }
+    static string Loading(string t) {
+        foreach (var w in Worlds) if (!t.Contains("#loadscreen #image_load_" + w + " { decorator: loading-art(" + w + "); }")) throw new Stop(Glass + " is not the expected page. The game may have been updated.");
+        return t + "\r\n/* PhysX bonus level */\r\n" + string.Concat(Worlds.Where(w => Res("physx_load_" + w + ".png") != null).Select(w => "#loadscreen.physx #image_load_" + w + " { decorator: image(physx_load_" + w + ".png fill); }\r\n"));
+    }
     // The game files that the mod changes. Each is recognised by what the mod puts in it, so a game update or a Steam repair is told apart from the mod.
-    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
+    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
     static bool Ours(string rel, byte[] b) {
         string t = L1.GetString(b); if (rel.EndsWith(".dll")) return t.Contains("Water_CreatePhysicsSDK") || t.Contains("physx_water\\"); if (rel.EndsWith(".vnr")) return t.Contains(Row("d_watertank")) && File0(t);
         return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
@@ -178,7 +184,8 @@ class Mod {
             add["physx_water/" + n + ".txt"] = L1.GetBytes(Convert07.Water(n, old, src.Text(set07 + "physic.vnp"), src.Text(set07 + "physic_hw.vnp"), File.ReadAllText(P("data/bod/" + w + "_world/script/physic.vnp"), L1)));
             string page = "data/rmlui/single_level_" + w; set[page + ".rml"] = L1.GetBytes(Page(L1.GetString(orig[page + ".rml"]), Number[i], page + ".rml")); set[page + ".rcss"] = L1.GetBytes(Style(L1.GetString(orig[page + ".rcss"]), page + ".rcss")); say("Converted " + n);
         }
-        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Dll();
+        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass])));
+        foreach (var w in Worlds) { byte[] p = Res("physx_load_" + w + ".png"); if (p != null) add["data/rmlui/physx_load_" + w + ".png"] = p; }
         foreach (var x in tex) { var d = src.Get("resource/common/graphic/texture/" + x + ".dds"); if (L1.GetString(d, 0, 4) != "DDS ") throw new Stop(x + " did not unpack cleanly."); add["data/bod/common/render/texture/" + x + ".dds"] = d; }
         if (!skipSound) foreach (var s in Sounds) {
             string f = "physx_water/" + s[0] + ".wav"; if (File.Exists(P(f))) continue; say("Decoding the sound " + s[0] + "...");
@@ -193,7 +200,7 @@ class Mod {
         foreach (var rel in Changed()) { byte[] now = File.ReadAllBytes(P(rel)); if (!Ours(rel, now)) continue; if (File.Exists(B(rel)) && !Ours(rel, File.ReadAllBytes(B(rel)))) { Write(P(rel), File.ReadAllBytes(B(rel))); n++; } else stuck.Add(rel); }
         if (stuck.Count > 0) throw new Stop("There is no backup of: " + string.Join(", ", stuck) + "\r\nUse Steam's Properties > Installed Files > Verify, then press Remove again to clear the mod's own files.");
         string vnr = File.ReadAllText(P("data/switchball.vnr"), L1); foreach (var x in Tex) if (!vnr.Contains(Row(x))) n += Gone(P("data/bod/common/render/texture/" + x + ".dds"));
-        n += Gone(Real); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt" }) n += Gone(Path.Combine(water, f));
+        n += Gone(Real); foreach (var w in Worlds) n += Gone(P("data/rmlui/physx_load_" + w + ".png")); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt" }) n += Gone(Path.Combine(water, f));
         foreach (var rel in Changed()) Gone(B(rel));
         foreach (var d in new[] { @"backup\files\data\rmlui", @"backup\files\data", @"backup\files", "backup", "levels", "" }.Select(x => Path.Combine(water, x))) if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
         say(n == 0 ? "The mod is not installed here; nothing to remove." : "Switchball HD is back to how it was."); if (Directory.Exists(Path.Combine(back, "save"))) say("Copies of your save were left in " + Path.Combine(back, "save"));

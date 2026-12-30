@@ -69,7 +69,7 @@ More are in `dll/common.h`.
 
 ## Known limits
 
-- The loading screen shows HD's ready-made picture of the world, the same one for every level in it. There is none of the PhysX levels.
+- HD has one ready-made loading picture per world. The Cave and Ice bonus levels have their own; Cloud and Lava still show the world's.
 - The water is tuned to look and move like videos of the 2007 game, not measured on a PhysX card.
 
 ## How it works
@@ -86,7 +86,8 @@ More are in `dll/common.h`.
 ## Building
 
 - `dll/build.cmd` needs Visual Studio with the Windows SDK, and the headers of the PhysX 2.8.4 SDK, which are not included. Set `SDK` to that SDK's folder (the one that contains `Physics`, `Foundation`, `Cooking` and `PhysXLoader`).
-- `installer/build.cmd` needs only Windows. It puts the DLL into the installer.
+- `installer/build.cmd` needs only Windows. It puts the DLL and the loading pictures into the installer.
+- `pictures/make.ps1` turns a screenshot into a loading picture for a bonus level.
 - `swport.py` and `test/` are development tools. They expect the author's folders and extracted 2007 files.
 
 ## Credits

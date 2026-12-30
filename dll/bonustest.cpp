@@ -15,6 +15,7 @@ static void Is(const std::string& want, const char* what) { bool ok = seen == wa
 static void Send(void*, unsigned id, const void* p, unsigned n) { char t[80]; sprintf(t, "message %x level %d size %u;", id, *(const int*)p, n); seen += t; }
 static void Level(void*, int n) { seen += "level " + std::to_string(n) + ";"; } static void Music(void*, int n) { seen += "music " + std::to_string(n) + ";"; } static void Award(void*, int n) { seen += "award " + std::to_string(n) + ";"; }
 static void Open(const char* n) { seen += std::string("page ") + n + ";"; }
+static void Class(const char* page, const char* name, bool on) { seen += std::string(page) + " " + name + (on ? " on;" : " off;"); }
 static bool Inside(void*, void*) { return true; } static void Loading(void*) { seen += "loading " + std::to_string(g_store) + ";"; } static void Press(void*, const char* id) { seen += std::string("own ") + (id ? id : "none") + ";"; }
 static void Shown(void*) { int n = 0; for (int i = 0; i < 64; i++) n += profile[0x4d0 + i] != 0; seen += "worlds shown, " + std::to_string(n) + " locked;"; }
 static void Write(const char* p, const char* t) { FILE* f = fopen(p, "wb"); fputs(t, f); fclose(f); }
@@ -32,7 +33,7 @@ int main(int c, char** v) { setvbuf(stdout, 0, _IONBF, 0);
     HMODULE L = LoadLibraryA("PhysXLoader64.dll"); x = (BYTE*)LoadLibraryExA(v[1], 0, DONT_RESOLVE_DLL_REFERENCES); if (!L || !x) { printf("not loaded %lu\n", GetLastError()); return 1; }
    Relocate(); auto hook = (void (*)(BYTE*))GetProcAddress(L, "Water_TestHook"); hook(x);
     static const struct { const char* file; int n; unsigned press, handler; } all[] = { { "caveworld5", 16, 0x364c30, 0x588e0 }, { "cloudworld5", 22, 0x364cd0, 0x58d30 }, { "iceworld6", 11, 0x364ec0, 0x5a510 }, { "lavaworld4", 27, 0x364f60, 0x5a960 } };
-    Put(0x33be30, (void*)(void* (*)(void*, const void*, size_t))memcpy); Put(0x2689c0, (void*)Send); Put(0x97e90, (void*)Level); Put(0xac1e0, (void*)Music); Put(0xbb770, (void*)Award); Put(0x77b40, (void*)Inside); Put(0x4c6b0, (void*)Loading); for (auto& a : all) Put(a.handler, (void*)Press); Put(0x5b080, (void*)Shown);
+    Put(0x33be30, (void*)(void* (*)(void*, const void*, size_t))memcpy); Put(0x2689c0, (void*)Send); Put(0x97e90, (void*)Level); Put(0xac1e0, (void*)Music); Put(0xbb770, (void*)Award); Put(0x77b40, (void*)Inside); Put(0x4c6b0, (void*)Loading); Put(0x149b0, (void*)Class); for (auto& a : all) Put(a.handler, (void*)Press); Put(0x5b080, (void*)Shown);
     // one listener for 0x708, as a std::map node with the object at +0x28
     static int ids[] = { 0x700, 0x708 }; static BYTE obj[0x200]; *(int**)(obj + 0xd0) = ids; *(int**)(obj + 0xd8) = ids + 2; static std::map<unsigned long long, void*> ls; ls[1] = obj; Set(0x439138, *(void**)&ls);
     // the value store: record with a base at +0x30 and a std::map<unsigned, value**> at +0x38
@@ -45,10 +46,10 @@ int main(int c, char** v) { setvbuf(stdout, 0, _IONBF, 0);
         auto press = *(void (**)(void*, const char*))(x + a.press); std::string f = std::string("a/") + a.file + ".vnl"; printf("-- %s\n", a.file);
         press(0, "Btn5"); Is("own Btn5;", "a normal button"); press(0, nullptr); seen.clear();
         press(0, "Btn7"); Is("message 708 level 998 size 4;", "the bonus button"); Ok(Read(f.c_str()) == "HD", "file untouched until the level starts");
-        g_store = 998; loading(0); Is("loading " + std::to_string(a.n) + ";", "loading screen"); Ok(g_store == 998, "number put back");
+        g_store = 998; loading(0); Is("loading " + std::to_string(a.n) + ";loadscreen physx on;", "loading screen"); Ok(g_store == 998, "number put back");
         level(0, 998); Is("level " + std::to_string(a.n) + ";", "level start"); music(0, 998); Is("music " + std::to_string(a.n) + ";", "music"); Ok(Read(f.c_str()) == std::string("PhysX ") + a.file, "PhysX file is read"); Ok(Read("a/menu.vnl") == "HD", "other files are not redirected");
         hud(0x73c, &h); Ok(h == 63, "display uses the spare place"); Ok(inside(0, 0), "hidden path can be found"); profile[0x490 + 998] = 1; award(profile, 998); Is("", "no award"); Ok(!profile[0x490 + 998] && !inside(0, 0), "found once, save data clean");
-        x[0x4384d4] = 1; g_store = 999; level(0, 999); Is("level 999;", "back to the menu"); Ok(!x[0x4384d4], "goes to the main menu"); Ok(Read(f.c_str()) == "HD", "HD's file again"); loading(0); Is("loading 999;", "menu loading screen"); hud(0x73c, &h); Ok(h == 999, "display untouched elsewhere"); Ok(inside(0, 0), "hidden paths work again"); award(profile, 5); Is("award 5;", "awards work"); music(0, 999); Is("music 999;", "menu music");
+        x[0x4384d4] = 1; g_store = 999; level(0, 999); Is("level 999;", "back to the menu"); Ok(!x[0x4384d4], "goes to the main menu"); Ok(Read(f.c_str()) == "HD", "HD's file again"); loading(0); Is("loading 999;loadscreen physx off;", "menu loading screen"); g_store = a.n; loading(0); Is("loading " + std::to_string(a.n) + ";loadscreen physx off;", "HD's own level keeps its picture"); g_store = 999; hud(0x73c, &h); Ok(h == 999, "display untouched elsewhere"); Ok(inside(0, 0), "hidden paths work again"); award(profile, 5); Is("award 5;", "awards work"); music(0, 999); Is("music 999;", "menu music");
         level(0, a.n); Is("level " + std::to_string(a.n) + ";", "HD's own version"); Ok(Read(f.c_str()) == "HD", "and its own file");
     }
     Put(0x24eb0, (void*)Open); Put(0x33c06f, (void*)(int (*)(const char*, const char*))strcmp); static BYTE menu[0x80]; static const char* btn[] = { "Btn1", "Btn2", "Btn3", "Btn4", "Btn5" }; for (int i = 0; i < 5; i++) *(const char**)(menu + 8 + i * 0x18) = btn[i];

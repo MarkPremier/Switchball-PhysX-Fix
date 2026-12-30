@@ -5,13 +5,14 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 R = Path(__file__).resolve().parent.parent; sys.path.insert(0, str(R)); import swport as S
 G = Path(os.environ.get("SWB_HD", r"P:\SteamLibrary\steamapps\common\Switchball")); BATCH = os.environ.get("SWB_2007", r"C:\Program Files (x86)\Sierra Online\Switchball\switchball.batch"); EXE = R / "installer/out/SwitchballPhysXSetup.exe"
-m = json.loads((R / "backup/manifest.json").read_text()); T = Path(tempfile.mkdtemp(dir=R / "test/out", prefix="setup_")); out = []
+m = json.loads((R / "backup/manifest.json").read_text()); GLASS = "data/rmlui/loadscreen_glass.rcss"; T = Path(tempfile.mkdtemp(dir=R / "test/out", prefix="setup_")); out = []
 h = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 snap = lambda H: {p.relative_to(H).as_posix(): h(p) for p in H.rglob("*") if p.is_file()}
 def stock(name):                                 # the game as Steam delivers it, from the backups of the developer's install
     H = T / name; keep = ["data/bod/common/script/level"] + [f"data/bod/{w}_world/script/physic.vnp" for w in ("ice", "cave", "cloud", "lava")] + ["data/rmlui", "switchball.exe"]
     for k in keep: (H / k).parent.mkdir(parents=True, exist_ok=True); (shutil.copytree if (G / k).is_dir() else shutil.copy2)(G / k, H / k)
     for rel in m["menu"]: shutil.copy2(R / "backup/files" / rel, H / rel)
+    shutil.copy2(R / "backup/files" / GLASS, H / GLASS); [p.unlink() for p in (H / "data/rmlui").glob("physx_load_*")]
     shutil.copy2(R / "backup/switchball.vnr", H / "data/switchball.vnr"); shutil.copy2(R / "backup/PhysXLoader64.dll", H / "PhysXLoader64.dll"); (H / "data/bod/common/render/texture").mkdir(parents=True)
     for rel, x in m["menu"].items(): assert h(H / rel) == x["original"]
     assert h(H / "PhysXLoader64.dll") == m["loader"]["original"] and h(H / "data/switchball.vnr") == m["vnr"]["original"]; return H
@@ -25,7 +26,8 @@ def clean(H, was):
     for x in S.TEX: a, b = (H / f"data/bod/common/render/texture/{x}.dds").read_bytes(), (R / f"build/{x}.dds").read_bytes(); d = [i for i in range(len(b)) if a[i] != b[i]]; ok("clean", len(a) == len(b) and (not d or d[0] >= len(b) - 128), f"{x}.dds is the tested one ({len(d)} bytes of the smallest sizes were cut off before)")
     for rel, x in m["menu"].items(): ok("clean", now[rel] == x["ours"], f"{rel} is the tested one")
     ok("clean", now["data/switchball.vnr"] == m["vnr"]["patched"], "switchball.vnr is the tested one"); ok("clean", now["PhysXLoader64.dll"] == h(R / "dll/out/PhysXLoader64.dll") and now["PhysXLoader64_original.dll"] == was["PhysXLoader64.dll"], "both DLLs in place")
-    allowed = {"PhysXLoader64.dll", "data/switchball.vnr", *m["menu"]}; ok("clean", {k for k in was if now.get(k) != was[k]} == allowed, "no other game file changed"); print("    new:", *sorted(k for k in now if k not in was and "backup" not in k))
+    allowed = {"PhysXLoader64.dll", "data/switchball.vnr", GLASS, *m["menu"]}; t = (H / GLASS).read_text("latin1"); pics = sorted(p.name for p in (R / "pictures").glob("*.png"))
+    ok("clean", (H / GLASS).read_bytes().startswith((R / "backup/files" / GLASS).read_bytes()) and t.count("#loadscreen.physx") == len(pics) and all(f"image({p} fill)" in t and h(H / "data/rmlui" / p) == h(R / "pictures" / p) for p in pics), f"loading pictures: {', '.join(pics)}"); ok("clean", {k for k in was if now.get(k) != was[k]} == allowed, "no other game file changed"); print("    new:", *sorted(k for k in now if k not in was and "backup" not in k))
     c, t = run("remove", H); ok("clean", c == 0 and snap(H) == was and not (H / "physx_water").exists(), "remove leaves the game as Steam delivers it " + t[:0 if c == 0 else 300])
 def twice(H, was):
     run("install", H, BATCH, "nosound"); a = snap(H); (H / "physx_water/settings.ini").write_text("tankRate=160"); c, t = run("install", H, BATCH, "nosound"); b = snap(H); b.pop("physx_water/settings.ini"); ok("twice", c == 0 and a == b, "a second install changes nothing")
@@ -33,6 +35,11 @@ def twice(H, was):
 def update(H, was):
     run("install", H, BATCH, "nosound"); p = H / "data/rmlui/single_level_ice.rml"; new = (R / "backup/files/data/rmlui/single_level_ice.rml").read_bytes() + b"<!-- new version -->\r\n"; p.write_bytes(new); shutil.copy2(R / "backup/PhysXLoader64.dll", H / "PhysXLoader64.dll")
     c, t = run("install", H, BATCH, "nosound"); ok("update", c == 0 and b"new version" in p.read_bytes() and b'id="Btn7"' in p.read_bytes(), "after an update the new page is patched, not the old one put back"); c, t = run("remove", H); now = snap(H); ok("update", c == 0 and p.read_bytes() == new and {k for k in was if now[k] != was[k]} == {"data/rmlui/single_level_ice.rml"} and len(now) == len(was), "remove keeps the updated page")
+def from090(H, was):                              # the first public version on the game, then this one
+    old = R / "test/out/dl/SwitchballPhysXSetup.exe"
+    if not old.exists(): import zipfile; zipfile.ZipFile(R / "test/out/dl/Switchball-PhysX-Mod-v0.9.0.zip").extract("SwitchballPhysXSetup.exe", old.parent)
+    c = subprocess.run([str(old), "install", str(H), BATCH, "nosound"], capture_output=True).returncode; ok("from090", c == 0 and "physx" not in (H / GLASS).read_text("latin1").lower(), "0.9.0 is in"); c, t = run("install", H, BATCH, "nosound"); ok("from090", c == 0 and h(H / "PhysXLoader64.dll") == h(R / "dll/out/PhysXLoader64.dll") and "#loadscreen.physx" in (H / GLASS).read_text("latin1"), "this version goes over it")
+    c, t = run("remove", H); ok("from090", c == 0 and snap(H) == was, "and removes cleanly")
 def foreign(H, was):
     run("install", H, BATCH, "nosound"); shutil.rmtree(H / "physx_water/backup"); a = snap(H); c, t = run("install", H, BATCH, "nosound"); ok("foreign", c == 1 and "Verify" in t and snap(H) == a, "an install without backups is refused and left alone"); c, t = run("remove", H); ok("foreign", c == 1 and "Verify" in t and snap(H) == a, "and so is its removal")
 def broken(H, was):
@@ -40,9 +47,9 @@ def broken(H, was):
     b = bytearray(Path(BATCH).read_bytes()); i = b.find(b"caveworld5hw.vnl"); import struct; a = struct.unpack_from("<I", b, b.rfind(b"data", 0, i) - 12)[0]; b[a + 3000] ^= 0x15; bad.write_bytes(b); c, t = run("install", H, bad); ok("broken", c == 1 and snap(H) == was, "changed level: " + t[-150:]); bad.unlink(); c, t = run("install", T, BATCH); ok("broken", c == 1, "not a game folder: " + t[-80:])
 def worlds(H, was):
     c, t = run("close", H); ok("worlds", c == 1 and snap(H) == was, "not without the mod: " + t); run("install", H, BATCH, "nosound"); c, t = run("close", H); ok("worlds", c == 0 and (H / "physx_water/unlock.txt").read_text() == "mine", "close"); c, t = run("open", H); ok("worlds", c == 0 and (H / "physx_water/unlock.txt").read_text() == "all", "open"); print("   ", t.replace("\r\n", " | "))
-cases = [clean, twice, update, foreign, broken, worlds]; cases = [c for c in cases if len(sys.argv) < 2 or c.__name__ == sys.argv[1]]
+cases = [clean, twice, update, from090, foreign, broken, worlds]; cases = [c for c in cases if len(sys.argv) < 2 or c.__name__ == sys.argv[1]]
 def one(f):
     try: H = stock(f.__name__); f(H, snap(H))
     except Exception as e: ok(f.__name__, False, repr(e))
-with ThreadPoolExecutor(6) as x: list(x.map(one, cases))
+with ThreadPoolExecutor(7) as x: list(x.map(one, cases))
 bad = sum(not c for _, c, _ in out); print(len(out), "checks,", bad, "bad"); shutil.rmtree(T, ignore_errors=True); sys.exit(bool(bad))

@@ -63,8 +63,10 @@ static int* Number() {                        // where the game keeps "current l
     while (!n[0x19]) { if (*(unsigned*)(n + 0x20) >= k) { best = n; n = *(BYTE**)n; } else n = *(BYTE**)(n + 0x10); }
     if (best == head || *(unsigned*)(best + 0x20) != k) return nullptr; BYTE* v = **(BYTE***)(best + 0x28); return *(unsigned*)(v + 8) == 4 ? *(int**)v : nullptr;
 }
-static void H_Loading(void* self) {           // show the world's own loading screen
+static bool g_mark;                           // the game's "set a class on a page" function is where it should be
+static void H_Loading(void* self) {           // show the world's own loading screen, marked "physx" so that its style sheet can pick another picture
     int* n = Number(); bool mine = n && *n == CUSTOM && g_want; if (mine) *n = g_want->number; o_loading(self); if (mine) *n = CUSTOM;
+    if (g_mark) ((void (*)(const char*, const char*, bool))(g_exe + 0x149b0))("loadscreen", "physx", mine);
 }
 // Finding a hidden path would mark place 998 of a 64-place table, which lands in the saved checkpoints of Sky World 1.
 static bool H_Inside(void* a, void* b) { return !(g_now && g_path) && ((InsideF)(g_exe + 0x77b40))(a, b); }
@@ -81,6 +83,7 @@ void HookBonus(BYTE* exe, BYTE* cave) {
     for (auto& c : calls) { cave += 16; if (!PatchCall(exe + c.site, c.fn, cave)) { Log("bonus levels skipped: no room"); return; } }
     // HD starts a custom level at once, without a loading screen. Sending the number through the normal steps shows one.
     DWORD o; BYTE* imm = exe + 0x95ea0; VirtualProtect(imm, 4, PAGE_EXECUTE_READWRITE, &o); *(int*)imm = 0x7fffffff; VirtualProtect(imm, 4, o, &o); FlushInstructionCache(GetCurrentProcess(), imm, 4);
+    static const BYTE mark[] = { 0x48, 0x89, 0x5c, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xec, 0x50, 0x48 }; g_mark = !memcmp(exe + 0x149b0, mark, 16); if (!g_mark) Log("bonus levels keep the world's loading picture");
     o_loading = (ShowF)PatchSlot(loading, (void*)H_Loading); o_world = (PressF)(exe + 0x5b290); PatchSlot(world, (void*)H_World); o_worlds = (ShowF)PatchSlot(worlds, (void*)H_Worlds); void* mine[] = { (void*)H_Press<0>, (void*)H_Press<1>, (void*)H_Press<2>, (void*)H_Press<3> };
     for (int i = 0; i < 4; i++) { o_press[i] = (PressF)(exe + g_all[i].handler); PatchSlot((void**)(exe + g_all[i].press), mine[i]); } Log("bonus levels ready");
 }
