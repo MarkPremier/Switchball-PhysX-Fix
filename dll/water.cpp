@@ -33,7 +33,7 @@ struct Source {                                   // a tank or a water cannon wi
     std::vector<Drop> buf; std::vector<NxU32> ids, hit; std::vector<NxVec3> normal; std::map<NxU32, NxVec3> before; NxU32 n = 0; bool here = false, handOpen = false;
 };
 struct Gear { NxVec3 pos, axis; float sign; NxActor* a = nullptr; NxMat34 rest; };
-struct Wheel { int id = 0, target = 0; NxVec3 pos, axis, contact; NxActor* a = nullptr; NxMat34 rest; float speed = 0, angle = 0, sign = 0; bool on = false; int calm = 0; std::vector<Gear> gears; };
+struct Wheel { int id = 0, target = 0; NxVec3 pos, axis, contact; NxActor* a = nullptr; NxMat34 rest; float speed = 0, angle = 0, sign = 0; bool on = false; int calm = 0, tell = 0; std::vector<Gear> gears; };
 struct Fric { std::string name; float s, d, r, ns, nd; };
 struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; unsigned steps = 0; bool fricDone = false; };
 static Level* g_level; static std::string g_pending; static std::mutex g_pendingLock; static bool g_havePending; static std::atomic<bool> g_wetLevel;
@@ -340,7 +340,7 @@ static void Forget(NxActor* x) {                  // the game is about to releas
         if (s.barrel == x) { s.barrel = nullptr; if (s.cannon) StopFluid(s); }
         if (s.body == x) s.body = nullptr;
     }
-    for (auto& w : g_level->wheels) { if (w.a == x) { w.a = nullptr; w.angle = w.speed = 0; w.on = false; } for (auto& g : w.gears) if (g.a == x) g.a = nullptr; }
+    for (auto& w : g_level->wheels) { if (w.a == x) { w.a = nullptr; w.angle = w.speed = 0; w.tell = 60; } for (auto& g : w.gears) if (g.a == x) g.a = nullptr; }
 }
 static void Frictions(Level& L, bool back) {
     if (back ? !L.fricDone : L.fricDone) return;
@@ -370,7 +370,7 @@ static void Wheels(Level& L, float dt) {
         bool wet = hits >= (int)g_set.wheelDrops; w.calm = wet ? 0 : w.calm + 1; bool on = wet || (w.on && w.calm < 45);
         NxVec3 centre = w.a ? w.rest.t + w.rest.M * NxVec3(0, 1.497f, 0) : w.pos + NxVec3(0, 1.497f, 0);
         if (wet && !w.sign) { float k = w.axis.cross(w.contact - centre).dot(flow); w.sign = k < 0 ? -1.f : 1.f; }
-        if (on != w.on || L.steps == 30) {        // at the start every magnet waits for its wheel
+        if (on != w.on || L.steps == 30 || (w.tell && !--w.tell)) {        // at the start every magnet waits for its wheel; after a lost ball it hears again how the wheel stands
             w.on = on; Log("wheel %d %s (%d drops at the blades)", w.id, on ? "turning" : "still", hits); if (w.target) { SendGame(w.target, on); Log("  told object %d to switch %s", w.target, on ? "on" : "off"); }
         }
         float want = on ? g_set.wheelSpeed : 0; w.speed += (want - w.speed) * std::min(1.f, dt * 1.5f); if (w.speed < 0.002f) continue;
@@ -469,6 +469,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID) {
 }
 // Only for test/harness.
 extern "C" __declspec(dllexport) int Water_TestDrops(float* out, int max) { std::lock_guard<std::mutex> l(g_dropLock); int n = (int)std::min((size_t)max, g_drops.size()); memcpy(out, g_drops.data(), n * sizeof(Drop)); return n; }
+// For test/harness: all taps shut and no drops left.
+extern "C" __declspec(dllexport) void Water_TestDry(int on) { if (g_level && on) for (auto& s : g_level->src) { s.handOpen = s.open = s.locked = false; StopFluid(s); } }
 // For test/rtest: put drops in place and get the wrapped device creation without a game.
 extern "C" __declspec(dllexport) void Water_TestSet(const float* d, int n, const char* world) { std::lock_guard<std::mutex> l(g_dropLock); g_drops.assign((const Drop*)d, (const Drop*)d + n); g_worldName = world; QueryPerformanceCounter(&g_dropTime); }
 // For test/bonustest: the bonus level patches on a mapped but not running switchball.exe.

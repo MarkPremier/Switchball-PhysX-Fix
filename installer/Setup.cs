@@ -137,11 +137,19 @@ class Mod {
         foreach (var w in Worlds) if (!t.Contains("#loadscreen #image_load_" + w + " { decorator: loading-art(" + w + "); }")) throw new Stop(Glass + " is not the expected page. The game may have been updated.");
         return t + "\r\n/* PhysX bonus level */\r\n" + string.Concat(Worlds.Where(w => Res("physx_load_" + w + ".png") != null).Select(w => "#loadscreen.physx #image_load_" + w + " { decorator: image(physx_load_" + w + ".png fill); }\r\n"));
     }
+    // The help window about water cannons. Only the PhysX levels had it, and HD's page stops one short of it. The DLL marks the page "physx" for it.
+    const string Help = "data/rmlui/slevel_tutorial.rml", Mark = "<!-- PhysX bonus level -->";
+    static string HelpPage(string t) {
+        string box = "position: absolute; left: ", look = "px; color: #fff4dfff; text-align: center; display: none; }\r\n", last = "\t<p id=\"string_description24\" class=\"vc\"><span>#slevel_tutorial.string_description24</span></p>\r\n";
+        t = One(t, "</head>\r\n", Mark + "\r\n<style>\r\n#slevel_tutorial #title25 { " + box + "776px; top: 306px; width: 368px; height: 120px; font-size: 44" + look + "#slevel_tutorial #string_description25 { " + box + "720px; top: 426px; width: 480px; height: 288px; font-size: 33" + look
+            + "#slevel_tutorial.physx #title25 { display: block; }\r\n#slevel_tutorial.physx #string_description25 { display: flex; }\r\n</style>\r\n</head>\r\n", Help);
+        return One(t, last, last + "\t<p id=\"title25\">Water Cannon</p>\r\n\t<p id=\"string_description25\" class=\"vc\"><span>Water cannons SPRAY water for as long as you hold the action button.</span></p>\r\n", Help);
+    }
     // The game files that the mod changes. Each is recognised by what the mod puts in it, so a game update or a Steam repair is told apart from the mod.
-    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
+    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; yield return Help; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
     static bool Ours(string rel, byte[] b) {
         string t = L1.GetString(b); if (rel.EndsWith(".dll")) return t.Contains("Water_CreatePhysicsSDK") || t.Contains("physx_water\\"); if (rel.EndsWith(".vnr")) return t.Contains(Row("d_watertank")) && File0(t);
-        return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
+        if (rel == Help) return t.Contains(Mark); return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
     }
     static bool File0(string t) { return Tex.All(x => t.Contains(Row(x))); }
     static string Row(string x) { return "rid=\"" + Crc("render_texture_" + x) + "\" tid=\"" + Crc("dds") + "\""; }
@@ -184,7 +192,7 @@ class Mod {
             add["physx_water/" + n + ".txt"] = L1.GetBytes(Convert07.Water(n, old, src.Text(set07 + "physic.vnp"), src.Text(set07 + "physic_hw.vnp"), File.ReadAllText(P("data/bod/" + w + "_world/script/physic.vnp"), L1)));
             string page = "data/rmlui/single_level_" + w; set[page + ".rml"] = L1.GetBytes(Page(L1.GetString(orig[page + ".rml"]), Number[i], page + ".rml")); set[page + ".rcss"] = L1.GetBytes(Style(L1.GetString(orig[page + ".rcss"]), page + ".rcss")); say("Converted " + n);
         }
-        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass])));
+        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass]))); set[Help] = L1.GetBytes(HelpPage(L1.GetString(orig[Help])));
         foreach (var w in Worlds) { byte[] p = Res("physx_load_" + w + ".png"); if (p != null) add["data/rmlui/physx_load_" + w + ".png"] = p; }
         foreach (var x in tex) { var d = src.Get("resource/common/graphic/texture/" + x + ".dds"); if (L1.GetString(d, 0, 4) != "DDS ") throw new Stop(x + " did not unpack cleanly."); add["data/bod/common/render/texture/" + x + ".dds"] = d; }
         if (!skipSound) foreach (var s in Sounds) {
