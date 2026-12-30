@@ -72,6 +72,9 @@ static class Convert07 {
         o.Add("        <object type=\"WATERCANNON_TANK\" id=\"" + A(kid["TANK"], "id") + "\" right_x=\"0\" right_y=\"0\" right_z=\"-1\" up_x=\"0\" up_y=\"1\" up_z=\"0\" forward_x=\"1\" forward_y=\"0\" forward_z=\"0\" pos_x=\"0\" pos_y=\"1.47\" pos_z=\"0.08\" />");
         return string.Join("\n", o) + "\n    </object>\n";
     }
+    // The gyrocopter that ends Lava 4 heads for waypoint 2818, which the 2007 file does not have. This is where the one in the regular Lava 4 goes.
+    const string Exit = "    <object type=\"WAYPOINT\" id=\"2818\" right_x=\"1\" right_y=\"0\" right_z=\"0\" up_x=\"0\" up_y=\"1\" up_z=\"0\" forward_x=\"0\" forward_y=\"0\" forward_z=\"1\" pos_x=\"-207\" pos_y=\"7.4416\" pos_z=\"-63.6024\">\n        <properties>\n"
+        + "            <param name=\"dynamic\" value=\"default\" data_type=\"string\" />\n            <param name=\"respawn\" value=\"false\" data_type=\"bool\" />\n        </properties>\n    </object>\n";
     public static string Level(string old, string hd) {
         string head = Regex.Match(hd, "<properties>.*?</properties>", RegexOptions.Singleline).Value; if (head == "") throw new Stop("Switchball HD's own level file is not as expected.");
         string t = new Regex("<properties>.*?</properties>", RegexOptions.Singleline).Replace(old, m => head, 1);      // HD's world name and light
@@ -79,6 +82,7 @@ static class Convert07 {
         t = Regex.Replace(t, "<object type=\"PLAYER_SPAWNPOINT\".*?</object>", m => { int n = m.Value.Contains("name=\"first_spawnpoint\" value=\"true\"") ? 0 : ++k;
             return Regex.Replace(m.Value, "([ \\t]*)(<param name=\"powerball_can_spawn\")", q => q.Groups[1].Value + "<param name=\"order_number\" value=\"" + n + "\" data_type=\"int\" />\n" + q.Groups[1].Value + q.Groups[2].Value); }, RegexOptions.Singleline);
         t = Regex.Replace(t, "    <object type=\"WATERCANNON_BARREL\".*?\\n    </object>\\n", new MatchEvaluator(Cannon), RegexOptions.Singleline);
+        if (t.Contains("name=\"first_waypoint_id\" value=\"2818\"") && !t.Contains("id=\"2818\"")) t = t.Replace("</level>", Exit + "</level>");
         XDocument.Parse(t); return t.Replace("\n", "\r\n");
     }
     static Dictionary<string, string[]> Surfaces(string t) {

@@ -100,6 +100,16 @@ def water(name, old):
         if v != sw.get(k) and k in hd: L.append(f"friction {k} {' '.join(hd[k])} {v[0]} {v[1]}")
     return "\n".join(L) + "\n"
 
+# The gyrocopter that ends Lava 4 heads for waypoint 2818, which the 2007 file does not have; HD would fly it to the middle of the level.
+# This is where the one in the regular Lava 4 goes: 160.375 units ahead and 1.11 up.
+EXIT = """    <object type="WAYPOINT" id="2818" right_x="1" right_y="0" right_z="0" up_x="0" up_y="1" up_z="0" forward_x="0" forward_y="0" forward_z="1" pos_x="-207" pos_y="7.4416" pos_z="-63.6024">
+        <properties>
+            <param name="dynamic" value="default" data_type="string" />
+            <param name="respawn" value="false" data_type="bool" />
+        </properties>
+    </object>
+"""
+
 def convert(name):
     old = (SRC / "text/v-nuke/level" / (LEVELS[name] + ".vnl")).read_text("latin1").replace("\r\n", "\n")
     hd = (HDL / (name + ".vnl")).read_text("latin1").replace("\r\n", "\n")
@@ -114,8 +124,10 @@ def convert(name):
         return re.sub(r'([ \t]*)(<param name="powerball_can_spawn")', lambda q: f'{q[1]}<param name="order_number" value="{n}" data_type="int" />\n{q[1]}{q[2]}', b)
     t = re.sub(r'<object type="PLAYER_SPAWNPOINT".*?</object>', spawn, t, flags=re.S)
     t = re.sub(r'    <object type="WATERCANNON_BARREL".*?\n    </object>\n', recannon, t, flags=re.S)
+    exits = 'name="first_waypoint_id" value="2818"' in t and 'id="2818"' not in t
+    if exits: t = t.replace("</level>", EXIT + "</level>")
     a, b = ET.fromstring(old), ET.fromstring(t)
-    assert len(a.findall("object")) - len(b.findall("object")) == nf and "FLUID_" not in re.sub("fluid_", "", t)
+    assert len(a.findall("object")) - len(b.findall("object")) == nf - exits and "FLUID_" not in re.sub("fluid_", "", t)
     ids = [o.get("id") for o in b.findall("object")]
     print(f"{name}: {len(ids)} objects kept, {nf} fluid objects removed, duplicate ids: {len(ids) - len(set(ids))}")
     BUILD.mkdir(exist_ok=True); out = BUILD / (name + ".vnl"); out.write_bytes(t.replace("\n", "\r\n").encode("latin1"))
