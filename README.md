@@ -4,7 +4,7 @@ Brings the AGEIA PhysX card content of *Switchball* (2007) to **Switchball HD** 
 
 The 2007 game had four levels with flowing water that only players with a PhysX card ever saw. Switchball HD left them out. This mod converts those levels from your own 2007 copy, runs the water in HD and adds each level as a **PhysX** tile at the end of its world's menu.
 
-> **This is an early version (0.9).** The water, the tank and its lever in Cave World 5 and the Metalball tearing cloth have been checked in the running game. The Cloud, Ice and Lava levels, the water cannons and the water wheels have mostly been checked in test programs so far. Please [report](https://github.com/MarkPremier/Switchball-PhysX-Fix/issues) what you find.
+> **This is an early version (0.9).** The water, the tank and its lever in Cave World 5 and the Metalball tearing cloth have been checked in the running game. The Cloud, Ice and Lava levels, the water cannons and the water wheels have mostly been checked in test programs so far. The same goes for what is new in 0.9.2: the realistic water, the two rows on the settings page, the 2007 ball and the loading pictures. Please [report](https://github.com/MarkPremier/Switchball-PhysX-Fix/issues) what you find.
 
 ## What it adds
 
