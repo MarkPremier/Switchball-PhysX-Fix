@@ -12,6 +12,7 @@ The 2007 game had four levels with flowing water that only players with a PhysX 
 - **Water**: tanks with a working lever, troughs, water cannons you can steer and fire, and water wheels that power things. The water pushes the ball.
 - **The 2007 water sounds**, and the 2007 start of the Lava World music in its bonus level.
 - **Cloth that tears in the middle** under the Metalball, with frayed edges, and a pattern that stays still on the cloth. This works in HD's own single player levels too.
+- **Two rows on the game's settings page**: *PhysX Water* switches between a realistic look and the 2007 look, *Ball Physics* between HD's ball and the 2007 one. Both work at once, also in the middle of a level.
 - **Open all worlds**: an optional button that unlocks all 30 single player levels. It can be undone.
 
 ## You need
@@ -55,13 +56,23 @@ The mod was made for one build of Switchball HD (build 534, `switchball.exe` SHA
 
 ## Settings
 
-Optional. Make a text file `physx_water\settings.ini` in the game folder with lines such as `rip=0`. It is read when a level loads.
+In the game, on its own settings page:
+
+| Row | Choices |
+|---|---|
+| PhysX Water | **Realistic** (default): clear water with reflections, foam where it breaks up, and spray. **2007**: the bright blue look of the original. |
+| Ball Physics | **HD** (default). **2007**: the Marble and the Powerball are up to 11% heavier and have more grip, and in Sky, Ice and Cloud World the Marble keeps spinning longer. Lava World, the Airball and the Metalball are the same in both games. Races and co-op always use HD's ball. |
+
+Best times made with the 2007 ball are kept on your computer but not sent to the online leaderboards.
+
+More, optional. Make a text file `physx_water\settings.ini` in the game folder with lines such as `rip=0`. It is read when a level loads.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `rip` | 1 | 0: the Metalball tears cloth as in stock HD |
 | `pin` | 1 | 0: the cloth pattern slides, as in stock HD |
-| `fray` | 1 | 0: plain torn edges |
+| `fray` | 1 | 0: large straight tears without frayed edges |
+| `spray` | 1 | 0: no fine spray around fast water (realistic look only) |
 | `tankSpeed` | 2.6 | how fast water leaves a tank |
 | `tankRate` | 160 | drops per second from a tank |
 
@@ -79,6 +90,7 @@ More are in `dll/common.h`.
 - **Water** (`dll/water.cpp`): software fluids of PhysX 2.8.4, the version that HD already ships. The mod finds the level's tanks, levers, cannons and wheels among the game's bodies, runs the emitters and drains, and hands the water's push to the ball itself, because software fluids do not move bodies.
 - **Drawing** (`dll/render.cpp`, `dll/water.hlsl`): the drops are drawn into the game's Direct3D 12 frame as one smooth surface.
 - **Bonus levels** (`dll/bonus.cpp`): the new tiles start a level under HD's own number for custom levels, so nothing is recorded.
+- **Settings page and ball** (`dll/menu.cpp`, `dll/ball.h`): two more rows of the kind the page already has. The 2007 values are given to the live ball, and HD's own are put back exactly.
 - **Cloth** (`dll/rip.h`, `dll/clothlook.cpp`), **sounds** (`dll/sound.cpp`) and **music** (`dll/music.cpp`).
 
 `installer/Setup.cs` unpacks the 2007 data and converts the levels.

@@ -114,7 +114,7 @@ static class Convert07 {
 
 // ---------------------------------------------------------------- install, remove
 class Mod {
-    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.1";
+    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.2";
     const string TestedExe = "41ecfee8cc01abe478d58af17ef562d38ef8b8636322a3e8091a216e93a422b2";
     static readonly string[] Levels = { "caveworld5", "cloudworld5", "iceworld6", "lavaworld4" }, Worlds = { "cave", "cloud", "ice", "lava" }, LevelHash = {
         "51464cb57c083d2dcfa0d65d6a6f30018162dd5b59fb00235c6426540c424f07", "15d5e308ae7f43d5c654f27187fe7f7996a6480702126f1a71bdcb7ca09b533c", "0317746f2f35f3c067d7e1a999dbca74360f6de176eac697328f662c8e35e357", "459771459e554b35a3567a6d12661a0f4fa3f22aa9abbfe3f6fc39d3fdbf1ab4" };
@@ -149,11 +149,33 @@ class Mod {
             + "#slevel_tutorial.physx #title25 { display: block; }\r\n#slevel_tutorial.physx #string_description25 { display: flex; }\r\n</style>\r\n</head>\r\n", Help);
         return One(t, last, last + "\t<p id=\"title25\">Water Cannon</p>\r\n\t<p id=\"string_description25\" class=\"vc\"><span>Water cannons SPRAY water for as long as you hold the action button.</span></p>\r\n", Help);
     }
+    // Two more rows on the settings page. All rows move closer together to make room; the DLL does the rest (menu.cpp).
+    const string Rows = "data/rmlui/help_settings.rml";
+    static string SettingsPage(string t) {
+        string css = "", id = "#help_settings #", nine = "26.6667% 26.6667% 26.6667% 26.6667%"; int k = 0;
+        foreach (int n in new[] { 0, 2, 3, 4, 5, 6, 7, 8 }) {
+            string c = id + "Chooser" + n, at = "top: " + (300 + 64 * k++) + "px; height: 56px;"; bool mine = n > 6;
+            css += id + "ListHeader" + n + " { " + (mine ? "position: absolute; left: 480px; width: 544px; font-size: 36px; color: #fff4dfff; text-align: left; white-space: nowrap; " : "") + at + " }\r\n" + c + " { " + (mine ? "position: absolute; left: 1048px; width: 360px; " : "") + at + " }\r\n"
+                + c + "_arrow_left { left: -60px; top: 0px; width: 56px; height: 56px; }\r\n" + c + "_arrow_right { left: 364px; top: 0px; width: 56px; height: 56px; }\r\n";
+            if (mine) css += id + "TooltipChooser" + n + " { position: absolute; left: 576px; top: 826px; width: 768px; height: 88px; display: none; font-size: 30px; color: #fff4dfff; text-align: center; }\r\n" + id + "TooltipChooser" + n + " span { white-space: normal; word-break: break-word; }\r\n"
+                + c + ", " + c + " .chooser-item { decorator: ninepatch(metal-outer, metal-inner, " + nine + "); }\r\n" + string.Join(", ", new[] { ".sel", ":focus", ".sel .chooser-item", ":focus .chooser-item", ":hover", ":hover .chooser-item" }.Select(x => c + x)) + " { decorator: ninepatch(metal-focus-outer, metal-focus-inner, " + nine + "); color: #0b2033; font-effect: none; }\r\n";
+        }
+        string tip = "\t<p id=\"TooltipChooser6\" class=\"vc\">", head = "\t<div id=\"Chooser0\" class=\"skin-Chooser\">\r\n", end = "\t</div>\r\n</body>\r\n";
+        t = One(t, "</head>\r\n", Mark + "\r\n<style>\r\n" + css + "</style>\r\n</head>\r\n", Rows);
+        t = One(t, tip, "\t<p id=\"TooltipChooser8\" class=\"vc\"><span>2007 is a little heavier and grips better. Its times stay off the online tables.</span></p>\r\n\t<p id=\"TooltipChooser7\" class=\"vc\"><span>How the water in the PhysX levels looks.</span></p>\r\n" + tip, Rows);
+        t = One(t, head, "\t<p id=\"ListHeader7\" class=\"vc\"><span>PhysX Water</span></p>\r\n\t<p id=\"ListHeader8\" class=\"vc\"><span>Ball Physics</span></p>\r\n" + head, Rows);
+        return One(t, end, "\t</div>\r\n" + Choice(7, "2007", "Realistic") + Choice(8, "HD", "2007") + "</body>\r\n", Rows);
+    }
+    static string Choice(int n, string a, string b) {
+        string c = "\t\t<div id=\"Chooser" + n + "_arrow_", i = "\t\t<p id=\"Chooser" + n + "_item";
+        return "\t<div id=\"Chooser" + n + "\" class=\"skin-Chooser\">\r\n" + c + "left\" class=\"chooser-arrow chooser-arrow-left off\"><span class=\"menu-chevron chevron-left\"></span></div>\r\n" + c + "right\" class=\"chooser-arrow chooser-arrow-right\"><span class=\"menu-chevron chevron-right\"></span></div>\r\n"
+            + i + "0\" class=\"chooser-item\"><span>" + a + "</span></p>\r\n" + i + "1\" class=\"chooser-item off\"><span>" + b + "</span></p>\r\n\t</div>\r\n";
+    }
     // The game files that the mod changes. Each is recognised by what the mod puts in it, so a game update or a Steam repair is told apart from the mod.
-    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; yield return Help; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
+    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; yield return Help; yield return Rows; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
     static bool Ours(string rel, byte[] b) {
         string t = L1.GetString(b); if (rel.EndsWith(".dll")) return t.Contains("Water_CreatePhysicsSDK") || t.Contains("physx_water\\"); if (rel.EndsWith(".vnr")) return t.Contains(Row("d_watertank")) && File0(t);
-        if (rel == Help) return t.Contains(Mark); return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
+        if (rel == Help || rel == Rows) return t.Contains(Mark); return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
     }
     static bool File0(string t) { return Tex.All(x => t.Contains(Row(x))); }
     static string Row(string x) { return "rid=\"" + Crc("render_texture_" + x) + "\" tid=\"" + Crc("dds") + "\""; }
@@ -196,7 +218,7 @@ class Mod {
             add["physx_water/" + n + ".txt"] = L1.GetBytes(Convert07.Water(n, old, src.Text(set07 + "physic.vnp"), src.Text(set07 + "physic_hw.vnp"), File.ReadAllText(P("data/bod/" + w + "_world/script/physic.vnp"), L1)));
             string page = "data/rmlui/single_level_" + w; set[page + ".rml"] = L1.GetBytes(Page(L1.GetString(orig[page + ".rml"]), Number[i], page + ".rml")); set[page + ".rcss"] = L1.GetBytes(Style(L1.GetString(orig[page + ".rcss"]), page + ".rcss")); say("Converted " + n);
         }
-        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass]))); set[Help] = L1.GetBytes(HelpPage(L1.GetString(orig[Help])));
+        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass]))); set[Help] = L1.GetBytes(HelpPage(L1.GetString(orig[Help]))); set[Rows] = L1.GetBytes(SettingsPage(L1.GetString(orig[Rows])));
         foreach (var w in Worlds) { byte[] p = Res("physx_load_" + w + ".png"); if (p != null) add["data/rmlui/physx_load_" + w + ".png"] = p; }
         foreach (var x in tex) { var d = src.Get("resource/common/graphic/texture/" + x + ".dds"); if (L1.GetString(d, 0, 4) != "DDS ") throw new Stop(x + " did not unpack cleanly."); add["data/bod/common/render/texture/" + x + ".dds"] = d; }
         if (!skipSound) foreach (var s in Sounds) {
@@ -212,7 +234,7 @@ class Mod {
         foreach (var rel in Changed()) { byte[] now = File.ReadAllBytes(P(rel)); if (!Ours(rel, now)) continue; if (File.Exists(B(rel)) && !Ours(rel, File.ReadAllBytes(B(rel)))) { Write(P(rel), File.ReadAllBytes(B(rel))); n++; } else stuck.Add(rel); }
         if (stuck.Count > 0) throw new Stop("There is no backup of: " + string.Join(", ", stuck) + "\r\nUse Steam's Properties > Installed Files > Verify, then press Remove again to clear the mod's own files.");
         string vnr = File.ReadAllText(P("data/switchball.vnr"), L1); foreach (var x in Tex) if (!vnr.Contains(Row(x))) n += Gone(P("data/bod/common/render/texture/" + x + ".dds"));
-        n += Gone(Real); foreach (var w in Worlds) n += Gone(P("data/rmlui/physx_load_" + w + ".png")); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt" }) n += Gone(Path.Combine(water, f));
+        n += Gone(Real); foreach (var w in Worlds) n += Gone(P("data/rmlui/physx_load_" + w + ".png")); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt", "menu.txt" }) n += Gone(Path.Combine(water, f));
         foreach (var rel in Changed()) Gone(B(rel));
         foreach (var d in new[] { @"backup\files\data\rmlui", @"backup\files\data", @"backup\files", "backup", "levels", "" }.Select(x => Path.Combine(water, x))) if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
         say(n == 0 ? "The mod is not installed here; nothing to remove." : "Switchball HD is back to how it was."); if (Directory.Exists(Path.Combine(back, "save"))) say("Copies of your save were left in " + Path.Combine(back, "save"));

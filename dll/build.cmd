@@ -12,9 +12,10 @@ if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_smooth /O3 /Fh out\ps_smooth.
 if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_smooth /DMSAA /O3 /Fh out\ps_smooth_ms.h /Vn g_ps_smooth_ms water.hlsl >nul || exit /b 1
 if not defined SKIP_fx fxc /nologo /T vs_5_1 /E vs_full /O3 /Fh out\vs_full.h /Vn g_vs_full water.hlsl >nul || exit /b 1
 if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_full /O3 /Fh out\ps_full.h /Vn g_ps_full water.hlsl >nul || exit /b 1
-cl %CF% /MP water.cpp hooks.cpp render.cpp sound.cpp music.cpp bonus.cpp clothlook.cpp || exit /b 1
-link /nologo /DLL /OUT:out\PhysXLoader64.dll /IMPLIB:out\PhysXLoader64.lib out\water.obj out\hooks.obj out\render.obj out\sound.obj out\music.obj out\bonus.obj out\clothlook.obj user32.lib || exit /b 1
+cl %CF% /MP water.cpp hooks.cpp render.cpp sound.cpp music.cpp bonus.cpp clothlook.cpp menu.cpp || exit /b 1
+link /nologo /DLL /OUT:out\PhysXLoader64.dll /IMPLIB:out\PhysXLoader64.lib out\water.obj out\hooks.obj out\render.obj out\sound.obj out\music.obj out\bonus.obj out\clothlook.obj out\menu.obj user32.lib || exit /b 1
 if not defined SKIP_harness if exist harness.cpp cl /nologo /O2 /MD /EHsc /W3 /std:c++17 /D_CRT_SECURE_NO_WARNINGS /wd4996 /DWIN32 /DWIN64 /I"%SDK%\Physics\include" /I"%SDK%\Foundation\include" /I"%SDK%\Cooking\include" /I"%SDK%\PhysXLoader\include" harness.cpp /Foout\harness.obj /Fe:out\harness.exe || exit /b 1
+if not defined SKIP_balltest if exist balltest.cpp cl /nologo /O2 /MD /EHsc /W3 /std:c++17 /D_CRT_SECURE_NO_WARNINGS /wd4996 /DWIN32 /DWIN64 /I"%SDK%\Physics\include" /I"%SDK%\Foundation\include" /I"%SDK%\Cooking\include" /I"%SDK%\PhysXLoader\include" balltest.cpp /Foout\balltest.obj /Fe:out\balltest.exe || exit /b 1
 if not defined SKIP_rtest if exist rtest.cpp cl /nologo /O2 /MD /EHsc /W3 /std:c++17 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS rtest.cpp /Foout\rtest.obj /Fe:out\rtest.exe /link d3d12.lib dxgi.lib d3dcompiler.lib || exit /b 1
 if not defined SKIP_musictest if exist musictest.cpp cl /nologo /O2 /MD /EHsc /W3 /std:c++17 /D_CRT_SECURE_NO_WARNINGS musictest.cpp /Foout\musictest.obj /Fe:out\musictest.exe || exit /b 1
 if not defined SKIP_bonustest if exist bonustest.cpp cl /nologo /O2 /MD /EHsc /W3 /std:c++17 /D_CRT_SECURE_NO_WARNINGS bonustest.cpp /Foout\bonustest.obj /Fe:out\bonustest.exe || exit /b 1

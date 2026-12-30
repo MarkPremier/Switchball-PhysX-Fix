@@ -5,14 +5,14 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 R = Path(__file__).resolve().parent.parent; sys.path.insert(0, str(R)); import swport as S
 G = Path(os.environ.get("SWB_HD", r"P:\SteamLibrary\steamapps\common\Switchball")); BATCH = os.environ.get("SWB_2007", r"C:\Program Files (x86)\Sierra Online\Switchball\switchball.batch"); EXE = R / "installer/out/SwitchballPhysXSetup.exe"
-m = json.loads((R / "backup/manifest.json").read_text()); GLASS = "data/rmlui/loadscreen_glass.rcss"; HELP = "data/rmlui/slevel_tutorial.rml"; T = Path(tempfile.mkdtemp(dir=R / "test/out", prefix="setup_")); out = []
+m = json.loads((R / "backup/manifest.json").read_text()); GLASS = "data/rmlui/loadscreen_glass.rcss"; HELP = "data/rmlui/slevel_tutorial.rml"; ROWS = "data/rmlui/help_settings.rml"; T = Path(tempfile.mkdtemp(dir=R / "test/out", prefix="setup_")); out = []
 h = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 snap = lambda H: {p.relative_to(H).as_posix(): h(p) for p in H.rglob("*") if p.is_file()}
 def stock(name):                                 # the game as Steam delivers it, from the backups of the developer's install
     H = T / name; keep = ["data/bod/common/script/level"] + [f"data/bod/{w}_world/script/physic.vnp" for w in ("ice", "cave", "cloud", "lava")] + ["data/rmlui", "switchball.exe"]
     for k in keep: (H / k).parent.mkdir(parents=True, exist_ok=True); (shutil.copytree if (G / k).is_dir() else shutil.copy2)(G / k, H / k)
     for rel in m["menu"]: shutil.copy2(R / "backup/files" / rel, H / rel)
-    shutil.copy2(R / "backup/files" / GLASS, H / GLASS); shutil.copy2(R / "backup/files" / HELP, H / HELP); [p.unlink() for p in (H / "data/rmlui").glob("physx_load_*")]
+    shutil.copy2(R / "backup/files" / GLASS, H / GLASS); shutil.copy2(R / "backup/files" / HELP, H / HELP); shutil.copy2(R / "backup/files" / ROWS, H / ROWS); [p.unlink() for p in (H / "data/rmlui").glob("physx_load_*")]
     shutil.copy2(R / "backup/switchball.vnr", H / "data/switchball.vnr"); shutil.copy2(R / "backup/PhysXLoader64.dll", H / "PhysXLoader64.dll"); (H / "data/bod/common/render/texture").mkdir(parents=True)
     for rel, x in m["menu"].items(): assert h(H / rel) == x["original"]
     assert h(H / "PhysXLoader64.dll") == m["loader"]["original"] and h(H / "data/switchball.vnr") == m["vnr"]["original"]; return H
@@ -26,9 +26,11 @@ def clean(H, was):
     for x in S.TEX: a, b = (H / f"data/bod/common/render/texture/{x}.dds").read_bytes(), (R / f"build/{x}.dds").read_bytes(); d = [i for i in range(len(b)) if a[i] != b[i]]; ok("clean", len(a) == len(b) and (not d or d[0] >= len(b) - 128), f"{x}.dds is the tested one ({len(d)} bytes of the smallest sizes were cut off before)")
     for rel, x in m["menu"].items(): ok("clean", now[rel] == x["ours"], f"{rel} is the tested one")
     ok("clean", now["data/switchball.vnr"] == m["vnr"]["patched"], "switchball.vnr is the tested one"); ok("clean", now["PhysXLoader64.dll"] == h(R / "dll/out/PhysXLoader64.dll") and now["PhysXLoader64_original.dll"] == was["PhysXLoader64.dll"], "both DLLs in place")
-    allowed = {"PhysXLoader64.dll", "data/switchball.vnr", GLASS, HELP, *m["menu"]}; t = (H / GLASS).read_text("latin1"); pics = sorted(p.name for p in (R / "pictures").glob("*.png"))
+    allowed = {"PhysXLoader64.dll", "data/switchball.vnr", GLASS, HELP, ROWS, *m["menu"]}; t = (H / GLASS).read_text("latin1"); pics = sorted(p.name for p in (R / "pictures").glob("*.png"))
     ok("clean", (H / GLASS).read_bytes().startswith((R / "backup/files" / GLASS).read_bytes()) and t.count("#loadscreen.physx") == len(pics) and all(f"image({p} fill)" in t and h(H / "data/rmlui" / p) == h(R / "pictures" / p) for p in pics), f"loading pictures: {', '.join(pics)}"); ok("clean", {k for k in was if now.get(k) != was[k]} == allowed, "no other game file changed"); print("    new:", *sorted(k for k in now if k not in was and "backup" not in k))
     import xml.dom.minidom as X; q = (H / HELP).read_text("latin1"); d = X.parseString(q); ids = [p.getAttribute("id") for p in d.getElementsByTagName("p")]; ok("clean", ids.count("title25") == ids.count("string_description25") == 1 and len(ids) == len(set(ids)) and "#slevel_tutorial.physx #title25" in q and [l for l in q.splitlines() if l in (o := (R / "backup/files" / HELP).read_text("latin1").splitlines())] == o, "water cannon help window added, the rest of the page untouched")
+    q = (H / ROWS).read_text("latin1"); d = X.parseString(q); ids = [e.getAttribute("id") for e in d.getElementsByTagName("*") if e.getAttribute("id")]; o = (R / "backup/files" / ROWS).read_text("latin1").splitlines(); want = [f"{a}{n}{b}" for n in (7, 8) for a, b in (("ListHeader", ""), ("TooltipChooser", ""), ("Chooser", ""), ("Chooser", "_arrow_left"), ("Chooser", "_arrow_right"), ("Chooser", "_item0"), ("Chooser", "_item1"))]
+    left = iter(q.splitlines()); ok("clean", len(ids) == len(set(ids)) and all(w in ids for w in want) and all(l in left for l in o), "settings page: two rows more, nothing else touched"); (H / "physx_water/menu.txt").write_text("water=0\nball=1\n"); run("install", H, BATCH, "nosound"); ok("clean", (H / "physx_water/menu.txt").read_text() == "water=0\nball=1\n", "an update keeps what was picked in the menu")
     c, t = run("remove", H); ok("clean", c == 0 and snap(H) == was and not (H / "physx_water").exists(), "remove leaves the game as Steam delivers it " + t[:0 if c == 0 else 300])
 def twice(H, was):
     run("install", H, BATCH, "nosound"); a = snap(H); (H / "physx_water/settings.ini").write_text("tankRate=160"); c, t = run("install", H, BATCH, "nosound"); b = snap(H); b.pop("physx_water/settings.ini"); ok("twice", c == 0 and a == b, "a second install changes nothing")

@@ -38,7 +38,7 @@ struct Fric { std::string name; float s, d, r, ns, nd; };
 struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; unsigned steps = 0; bool fricDone = false; };
 static Level* g_level; static std::string g_pending; static std::mutex g_pendingLock; static bool g_havePending; static std::atomic<bool> g_wetLevel;
 static NxScene *g_scene, *g_next; static std::string g_slot; struct Watch { std::string what; NxVec3 p; }; static std::vector<Watch> g_watch;      // HD makes a new scene for every level
-static NxPhysicsSDK* g_sdk;
+static NxPhysicsSDK* g_sdk; static std::atomic<bool> g_oldBall;      // g_oldBall: the 2007 ball was in this level, even if only for a moment
 
 static bool LoadLevel(const std::string& slot, Level& L) {
     std::ifstream f(g_dir + slot + ".txt"); if (!f) return false;
@@ -66,15 +66,16 @@ static bool LoadLevel(const std::string& slot, Level& L) {
     }
     return !L.src.empty();
 }
-static void LoadSettings() {
+void LoadSettings() {
     g_set = Settings(); std::ifstream f(g_dir + "settings.ini"); std::string line;
     std::map<std::string, float*> m = {
 #define S(x) {#x, &g_set.x}
         S(spacing), S(density), S(kernel), S(motionLimit), S(collDist), S(stiffness), S(viscosity), S(damping), S(staticRest), S(staticFric), S(dynRest), S(dynFric), S(push),
-        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray)
+        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray), S(real), S(spray), S(oldBall)
 #undef S
     };
     while (std::getline(f, line)) { size_t e = line.find('='); if (e == std::string::npos || line[0] == ';') continue; std::string k = line.substr(0, e); while (!k.empty() && k.back() == ' ') k.pop_back(); auto i = m.find(k); if (i != m.end()) *i->second = (float)atof(line.c_str() + e + 1); }
+    ReadMenu();
 }
 // Called from the fopen hook: remember which level the game is reading.
 void NoteFile(const char* path) {
@@ -193,7 +194,7 @@ static void PatchGame() {
     PatchSlot(vt + 7, (void*)H_Find); PatchSlot(vt + 3, (void*)H_Update); g_exeOk = true; Log("game patches in place");
     void** av = (void**)(g_exe + 0x3cbef8 + 0xb0); static const BYTE load[] = { 0x48, 0x8B, 0x05, 0x23, 0x72, 0x12, 0x00 };      // the frame function reads the settings pointer used above
     if (*av == g_exe + 0x3112c0 && !memcmp(g_exe + 0x3112de, load, 7)) { o_audio = (AudioF)*av; PatchSlot(av, (void*)H_Audio); HookMusic((void**)(g_exe + 0x3cbef8 + 0x108), g_exe + 0x3127c0); } else Log("sound patch skipped");
-    HookBonus(g_exe, cave + 48); HookCloth(g_exe, Room());
+    HookBonus(g_exe, cave + 48); HookCloth(g_exe, Room()); HookMenu(g_exe);
 }
 
 // ---------------------------------------------------------------- fluid
@@ -399,7 +400,7 @@ static std::string g_playing;                    // the level being played
 static void Step(float dt) {                      // right before the game's own physics step
     g_stepNo++;
     { std::string p; bool have = false; { std::lock_guard<std::mutex> l(g_pendingLock); if (g_havePending) { p = g_pending; have = true; g_havePending = false; } }
-      if (have) { EndLevel(); LoadSettings(); g_playing = p; Level* L = new Level; if (g_set.enabled && g_wetLevel && LoadLevel(p, *L)) { g_level = L; Log("fluid could touch: ball %d, fixed %d, moving %d; now all three", g_scene->getGroupCollisionFlag(10, 7), g_scene->getGroupCollisionFlag(10, 12), g_scene->getGroupCollisionFlag(10, 13)); Contacts(true); Log("level %s holds PhysX level %s: %d sources, %d wheels", p.c_str(), L->name.c_str(), (int)L->src.size(), (int)L->wheels.size()); std::lock_guard<std::mutex> l(g_dropLock); g_worldName = L->world; } else { delete L; Log("level %s has no water", p.c_str()); } } }
+      if (have) { EndLevel(); LoadSettings(); g_playing = p; g_oldBall = false; Level* L = new Level; if (g_set.enabled && g_wetLevel && LoadLevel(p, *L)) { g_level = L; Log("fluid could touch: ball %d, fixed %d, moving %d; now all three", g_scene->getGroupCollisionFlag(10, 7), g_scene->getGroupCollisionFlag(10, 12), g_scene->getGroupCollisionFlag(10, 13)); Contacts(true); Log("level %s holds PhysX level %s: %d sources, %d wheels", p.c_str(), L->name.c_str(), (int)L->src.size(), (int)L->wheels.size()); std::lock_guard<std::mutex> l(g_dropLock); g_worldName = L->world; } else { delete L; Log("level %s has no water", p.c_str()); } } }
     if (!g_level) { std::lock_guard<std::mutex> l(g_bornLock); g_born.clear(); return; } Level& L = *g_level; L.steps++;
     bool born; { std::lock_guard<std::mutex> l(g_bornLock); born = !g_born.empty(); }
     if (born || L.steps < 1200 || L.steps % 60 == 0) FindBodies(L);
@@ -421,21 +422,22 @@ static void Step(float dt) {                      // right before the game's own
     if (L.steps % 600 == 0) for (auto& s : L.src) Log("  %d: %u drops%s", s.id, s.n, s.flowing ? "" : " (closed)"); if (L.steps % 600 == 0) { Log("  %d drops hit moving objects, %d pushes", g_hits, g_pushed); g_hits = g_pushed = 0; }
 }
 static void Publish() {
-    if (!g_level) return; std::lock_guard<std::mutex> l(g_dropLock); QueryPerformanceCounter(&g_dropTime); g_drops.clear(); for (auto& s : g_level->src) { size_t at = g_drops.size(); g_drops.insert(g_drops.end(), s.buf.begin(), s.buf.begin() + std::min((size_t)s.n, s.buf.size())); for (; at < g_drops.size(); at++) g_drops[at].density = s.cannon ? 1.f : 0.f; }      // the drawing only needs to know where a drop came from
+    if (!g_level) return; std::lock_guard<std::mutex> l(g_dropLock); QueryPerformanceCounter(&g_dropTime); g_drops.clear(); for (auto& s : g_level->src) { size_t at = g_drops.size(); g_drops.insert(g_drops.end(), s.buf.begin(), s.buf.begin() + std::min((size_t)s.n, s.buf.size())); for (size_t k = 0; at < g_drops.size(); at++, k++) g_drops[at].density = (s.cannon ? 1.f : 0.f) + 2.f * (s.ids[k] & 4095); }      // the drawing needs to know where a drop came from, and a number that stays with it
 }
 
 // ---------------------------------------------------------------- SDK hooks (byte offsets checked against the EXE)
 #include "rip.h"
+#include "ball.h"
 typedef void (*SimF)(NxScene*, NxReal); typedef bool (*FetchF)(NxScene*, NxSimulationStatus, bool, NxU32*); typedef void (*RelF)(NxScene*, NxActor&); typedef NxScene* (*MakeF)(NxPhysicsSDK*, const NxSceneDesc&);
 static SimF o_sim; static FetchF o_fetch; static RelF o_rel; static MakeF o_make;
 typedef void (*DropF)(NxPhysicsSDK*, NxScene&); typedef NxActor* (*ActF)(NxScene*, const NxActorDescBase&); static DropF o_drop; static ActF o_act;
 static void H_Sim(NxScene* s, NxReal dt) {
     if (s == g_next && s != g_scene) { EndLevel(); g_scene = s; { std::lock_guard<std::mutex> l(g_bornLock); g_born.clear(); } LoadSettings(); std::lock_guard<std::mutex> l(g_pendingLock); if (!g_slot.empty()) { g_pending = g_slot; g_havePending = true; } Log("now following scene %p", s); }
-    if (s == g_scene) { Step(dt); Rip(s, dt, g_set.rip > 0 && g_playing.compare(0, 4, "coop") != 0); }
+    if (s == g_scene) { Step(dt); Balls(s, g_set.oldBall > 0 && OwnLevel(g_playing)); Rip(s, dt, g_set.rip > 0 && g_playing.compare(0, 4, "coop") != 0); }
     o_sim(s, dt);
 }
 static void H_Drop(NxPhysicsSDK* k, NxScene& s) {
-    if (&s == g_scene) { EndLevel(); g_scene = nullptr; std::lock_guard<std::mutex> l(g_bornLock); g_born.clear(); } if (&s == g_next) g_next = nullptr; Log("scene %p released", &s); o_drop(k, s);
+    if (&s == g_scene) { EndLevel(); g_scene = nullptr; std::lock_guard<std::mutex> l(g_bornLock); g_born.clear(); } if (&s == g_next) g_next = nullptr; if (&s == g_ballScene) { g_ballScene = nullptr; g_ballWas.clear(); g_gripWas.clear(); } Log("scene %p released", &s); o_drop(k, s);
 }
 static NxActor* H_Act(NxScene* s, const NxActorDescBase& d) {
     NxActor* a = o_act(s, d); if (a && s == g_scene && g_wetLevel) { std::lock_guard<std::mutex> l(g_bornLock); g_born[a] = d.globalPose; }
@@ -449,7 +451,7 @@ static void Cloths(NxScene* s) {
     for (NxU32 i = 0; i < n; i++) { NxU32 now = c[i]->getNumberOfParticles(); auto it = seen.find(c[i]); if (it == seen.end()) { seen[c[i]] = now; Log("cloth %p: %u points, tears at %.1f, flags %x", c[i], now, c[i]->getTearFactor(), c[i]->getFlags()); } else if (now != it->second) { if (k++ < 1) Log("cloth %p is ripping: %u points, was %u", c[i], now, it->second); it->second = now; } }
 }
 static bool H_Fetch(NxScene* s, NxSimulationStatus st, bool b, NxU32* e) { bool r = o_fetch(s, st, b, e); if (r && s == g_scene) { Publish(); Cloths(s); } return r; }
-static void H_Rel(NxScene* s, NxActor& a) { { std::lock_guard<std::mutex> l(g_bornLock); g_born.erase(&a); } if (s == g_scene) Forget(&a); o_rel(s, a); }
+static void H_Rel(NxScene* s, NxActor& a) { { std::lock_guard<std::mutex> l(g_bornLock); g_born.erase(&a); } if (s == g_scene) Forget(&a); g_ballWas.erase(&a); o_rel(s, a); }
 static NxScene* H_Make(NxPhysicsSDK* k, const NxSceneDesc& d) {
     NxScene* s = o_make(k, d); Log("scene %p made, flags %x, simulation type %d", s, d.flags, (int)d.simType); if (!s) return s; g_next = s; if (o_sim) return s;               // all scenes share one function table
     g_scene = s; void** v = *(void***)s; PatchGame(); o_act = (ActF)PatchSlot(v + 0x38 / 8, (void*)H_Act);
@@ -472,6 +474,7 @@ extern "C" __declspec(dllexport) int Water_TestDrops(float* out, int max) { std:
 // For test/harness: all taps shut and no drops left.
 extern "C" __declspec(dllexport) void Water_TestDry(int on) { if (g_level && on) for (auto& s : g_level->src) { s.handOpen = s.open = s.locked = false; StopFluid(s); } }
 // For test/rtest: put drops in place and get the wrapped device creation without a game.
-extern "C" __declspec(dllexport) void Water_TestSet(const float* d, int n, const char* world) { std::lock_guard<std::mutex> l(g_dropLock); g_drops.assign((const Drop*)d, (const Drop*)d + n); g_worldName = world; QueryPerformanceCounter(&g_dropTime); }
+extern "C" __declspec(dllexport) void Water_TestSet(const float* d, int n, const char* world) { std::lock_guard<std::mutex> l(g_dropLock); g_drops.assign((const Drop*)d, (const Drop*)d + n); g_worldName = world; LoadSettings(); QueryPerformanceCounter(&g_dropTime); }
+extern "C" __declspec(dllexport) void Water_TestMark(int on) { g_oldBall = on != 0; }
 // For test/bonustest: the bonus level patches on a mapped but not running switchball.exe.
-extern "C" __declspec(dllexport) void Water_TestHook(BYTE* exe) { g_exe = exe; HookMusic((void**)(exe + 0x3cbef8 + 0x108), exe + 0x3127c0); HookBonus(exe, Room()); HookCloth(exe, Room()); }
+extern "C" __declspec(dllexport) void Water_TestHook(BYTE* exe) { g_exe = exe; HookMusic((void**)(exe + 0x3cbef8 + 0x108), exe + 0x3127c0); HookBonus(exe, Room()); HookCloth(exe, Room()); HookMenu(exe); }

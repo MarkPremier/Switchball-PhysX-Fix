@@ -28,12 +28,12 @@ void First(Look& l, const Msg& m) {
         auto i = open.find({ a, b }); if (i == open.end()) open[{ a, b }] = { s, e }; else { l.edges.push_back({ { i->second.first, s }, { i->second.second, e } }); open.erase(i); }
     }
 }
-struct Side { unsigned s, e, seed; float sign, reach; };        // one side of a torn edge: index places of its two ends, which way the ragged line goes, how far it may
+struct Side { unsigned s, e, seed; float sign, reach, open; };        // one side of a torn edge: index places of its two ends, which way the ragged line goes, how far it may
 void Fray(Msg& m, const Look& l) {
     unsigned n = m.n, ni = m.ni; std::vector<Side> sides; std::vector<unsigned char> count(l.ni / 3); std::vector<const Edge*> torn;
     for (auto& e : l.edges) if (m.idx[e.a[0]] != m.idx[e.a[1]] || m.idx[e.b[0]] != m.idx[e.b[1]]) { torn.push_back(&e); count[e.a[0] / 3]++; count[e.a[1] / 3]++; }
     if (torn.empty()) return;
-    for (auto* e : torn) { float reach = count[e->a[0] / 3] > 1 || count[e->a[1] / 3] > 1 ? .017f : .04f; for (int k = 0; k < 2; k++) sides.push_back({ e->a[k], e->b[k], (unsigned)(e - l.edges.data()), k ? -1.f : 1.f, reach }); }
+    for (auto* e : torn) { float reach = count[e->a[0] / 3] > 1 || count[e->a[1] / 3] > 1 ? .017f : .04f, open = std::min(1.f, std::max(0.f, std::max(len(m.pos[m.idx[e->a[0]]] - m.pos[m.idx[e->a[1]]]), len(m.pos[m.idx[e->b[0]]] - m.pos[m.idx[e->b[1]]])) - .02f) / .12f); reach *= .25f + .75f * open; for (int k = 0; k < 2; k++) sides.push_back({ e->a[k], e->b[k], (unsigned)(e - l.edges.data()), k ? -1.f : 1.f, reach, open }); }      // a narrow slit stays clean and frays as it opens
     std::stable_sort(sides.begin(), sides.end(), [](const Side& a, const Side& b) { return a.s / 3 < b.s / 3; });
     static const int CUTS = 5; const unsigned end = ni;
     auto Point = [&](const unsigned v[3], const float w[3]) {
@@ -52,7 +52,7 @@ void Fray(Msg& m, const Look& l) {
             auto At = [&](float x, float out, float w[3]) { float k = -out / H; w[c] = k; w[b] = x - k * tc; w[a] = 1 - w[b] - k; };
             for (int k = 1; k <= CUTS; k++) { int g = back ? CUTS + 1 - k : k; float x = (g + .7f * (Rnd(s->seed, g) - .5f)) / (CUTS + 1), out = (Rnd(s->seed, 40 + g) * 2 - 1) * s->reach * std::min(1.f, 4 * std::min(x, 1 - x)) * s->sign, w[3]; At(back ? 1 - x : x, out, w); ring.push_back((unsigned short)Point(v, w)); }
             for (int k = 0; k < 2; k++) {                      // loose threads
-                unsigned z = s->seed * 4 + k * 2 + (s->sign > 0); if (Rnd(z, 90) > .6f) continue; float x = .15f + .7f * Rnd(z, 91), w[3], half = .0045f / sqrtf(L2), size = .03f + .07f * Rnd(z, 92) * Rnd(z, 93);
+                unsigned z = s->seed * 4 + k * 2 + (s->sign > 0); if (Rnd(z, 90) > .45f * s->open) continue; float x = .15f + .7f * Rnd(z, 91), w[3], half = .0045f / sqrtf(L2), size = .03f + .07f * Rnd(z, 92) * Rnd(z, 93);
                 At(x - half, -.03f, w); unsigned p0 = Point(v, w); At(x + half, -.03f, w); unsigned p1 = Point(v, w); At(x + (Rnd(z, 94) - .5f) * .5f, size, w); unsigned p2 = Point(v, w); V3 d = m.pos[p2] - m.pos[p0]; d.y -= .5f * size; float f = len(d); m.pos[p2] = m.pos[p0] + d * (f > 1e-6f ? (size + .03f) / f : 0);
                 threads.push_back({ (unsigned short)p0, (unsigned short)p1, (unsigned short)p2 });
             }

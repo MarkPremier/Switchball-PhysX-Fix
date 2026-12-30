@@ -1,4 +1,4 @@
-SWITCHBALL PHYSX MOD 0.9.1
+SWITCHBALL PHYSX MOD 0.9.2
 The PhysX card levels of Switchball (2007) in Switchball HD
 
 YOU NEED
@@ -20,6 +20,11 @@ PLAY
   Choose Single Player, then the Ice, Cave, Cloud or Lava world. The PhysX
   tile is the last one in the row. These levels do not count towards times,
   medals or leaderboards.
+
+  The game's settings page has two more rows. "PhysX Water" switches between
+  a realistic look and the look of 2007. "Ball Physics" switches between
+  HD's ball and the one of 2007, which is a little heavier and grips better.
+  Best times made with the 2007 ball are not sent to the online tables.
 
   "Open all worlds" unlocks all 30 single player levels. "Close them again"
   undoes that. Both work the next time you choose Single Player.

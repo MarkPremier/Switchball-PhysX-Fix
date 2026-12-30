@@ -3,18 +3,25 @@ cbuffer cb_frame : register(b0) {              // the game's own per-frame block
     row_major float4x4 view_mtx, proj_mtx, vp_mtx;
     float4 sun_dir, sun_color, sun_spec_color, ambient_color, fill_dir, fill_color, eye_pos;
 };
-cbuffer mine : register(b1) { float drop_size, ahead, screen_w, screen_h; float4 tint; float4 glow; float clock; float2 along; float ripple; float clear, pile; };
-struct Drop { float3 pos; float life; float3 vel; float density; };   // density here: 1 = from a cannon, 0 = from a tank
+cbuffer mine : register(b1) { float drop_size, ahead, screen_w, screen_h; float4 tint; float4 glow; float clock; float2 along; float ripple; float clear, pile, real, many; };
+struct Drop { float3 pos; float life; float3 vel; float density; };   // density here: twice a number that stays with the drop, plus 1 if it came from a cannon
 StructuredBuffer<Drop> drops : register(t0);
 struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 vel : TEXCOORD1; float foam : TEXCOORD2; float fade : TEXCOORD3; float z : TEXCOORD4; };
 V vs_drop(uint v : SV_VertexID, uint i : SV_InstanceID) {
-    Drop d = drops[i]; V o; float3 p = d.pos + d.vel * ahead;
+    uint n = (uint)many, copy = i / n; Drop d = drops[i % n]; V o; float gun = fmod(d.density, 2); float3 p = d.pos + d.vel * ahead;
     float3 c = mul(float4(p, 1), view_mtx).xyz, w = mul(float4(d.vel, 0), view_mtx).xyz;
     float s = length(w.xy); float2 ax = s > 0.3 ? w.xy / s : float2(1, 0);
-    float2 uv = float2(v & 1, v >> 1) * 2 - 1; float r = drop_size, l = r + min(s * 0.012, r * 1.2);
+    float2 uv = float2(v & 1, v >> 1) * 2 - 1; float r = drop_size;
+    if (copy > 0) {                             // the realistic look: up to three droplets of fine spray around a fast drop
+        float3 h = frac(sin((floor(d.density * 0.5) + copy * 4111.0) * float3(0.12989, 0.78233, 0.37719)) * float3(43758.5, 24634.6, 35791.1)); float fast = saturate((length(d.vel) - 2.0) / 5), g = frac(h.x * 91.7 + h.z);
+        float turn = h.x * 6.2832, up = h.y * 2 - 1; float3 way = float3(cos(turn) * sqrt(1 - up * up), up, sin(turn) * sqrt(1 - up * up)); c += mul(float4(way * (0.10 + 0.17 * h.z * h.z) - d.vel * 0.02 * g, 0), view_mtx).xyz;
+        r = lerp(0.009, 0.024, g * g); if (h.z * 0.6 + g * 0.4 > fast * 0.75) c.z = 0;
+    }
+    float l = r + min(s * 0.012, r * 1.2);
     float2 q = uv.x * l * ax + uv.y * r * float2(-ax.y, ax.x);
     o.pos = mul(float4(c.xy + q, c.z - r * 0.4, 1), proj_mtx); o.uv = uv; o.vel = w.xy; o.z = c.z;
-    o.foam = saturate((length(d.vel) - 3.5) / 8); o.foam = d.density > 0.5 ? 0.4 + 0.6 * o.foam : 0.3 * o.foam; o.fade = saturate(d.life * 2.5);
+    o.foam = saturate((length(d.vel) - 3.5) / 8); o.foam = gun > 0.5 ? 0.4 + 0.6 * o.foam : 0.3 * o.foam; o.fade = saturate(d.life * 2.5);
+    if (copy > 0) { o.pos = mul(float4(c.xy + uv.x * (r + min(s * 0.004, r * 2)) * ax + uv.y * r * float2(-ax.y, ax.x), c.z, 1), proj_mtx); o.foam = 0.5; o.z = c.z + drop_size * 0.4; }
     if (c.z < 0.15) o.pos = float4(0, 0, -1, 1);
     return o;
 }
@@ -59,6 +66,23 @@ float3 ToLight(float3 c) { float3 u = pow(clamp((c + 0.23) / 1.4, 0, 0.9), 1 / 0
 float3 Mirror2007(float2 d) {                   // what its little reflection picture (ren_fluid_env) shows: violet, bright blue in the middle, one white spot
     float2 q = clamp(d, -0.5, 0.5), s = q - float2(0.15, -0.25); return lerp(float3(0.22, 0.16, 0.41), float3(0.30, 0.50, 1.0), exp(-dot(q, q) * 16)) + exp(-dot(s, s) * 700) * 0.7;
 }
+// The realistic look (setting "real"): clear water that swallows red first, mirrors what is around it at flat angles, and turns white where it is fast and torn.
+float4 Real(float3 back, float2 uv, float4 f, float3 nw, float3 smooth_n, float3 vw, float3 l, float3 cv, float3 pa, float3 pb, float3 flow, float mix2, float thick, float foam, float day, float edge, float per_px) {
+    float3 n = normalize(smooth_n + (nw - smooth_n) * 0.55), nv = mul(n, (float3x3)view_mtx); float3 all = ambient_color.rgb + sun_color.rgb * 0.55;
+    float deep = thick * 1.6; float3 lit = back * exp(-float3(1.05, 0.30, 0.18) * deep) + (glow.rgb * 0.20 + float3(0.01, 0.045, 0.06)) * all * 0.33333 * (1 - exp(-deep * 0.9));      // glow keeps each world's own hue
+    // What it mirrors: the picture itself, looked up in the direction of the reflection, over a plain sky and ground.
+    float3 r = reflect(-vw, n), rv = mul(r, (float3x3)view_mtx); float3 sky = all * lerp(float3(0.20, 0.23, 0.26), float3(0.95, 1.0, 1.08), smoothstep(-0.25, 0.75, r.y)) * 0.33333;
+    float2 at = uv + rv.xy * float2(1, -1) * float2(screen_h / screen_w, 1) * 0.28; float in_view = saturate(8 * min(min(at.x, 1 - at.x), min(at.y, 1 - at.y))) * saturate(rv.z * 2 + 0.6);
+    float3 mirror = lerp(sky, scene.SampleLevel(smp, saturate(at), 0).rgb, 0.55 * in_view); float fres = 0.02 + 0.98 * pow(1 - saturate(dot(n, vw)), 5); lit = lerp(lit, mirror, fres * saturate(f.w * 1.4));
+    // White water: streaks drawn out along the current, more of them the faster it is and at thin torn rims.
+    float3 go = flow / max(length(flow), 0.01); float drawn = lerp(0.02, 0.075, saturate(length(flow) / 4)), sa = 0, sb = 0, fine = 0.45 * saturate(2.2 - per_px * 140);
+    [unroll] for (int k = -2; k <= 2; k++) { float3 o = go * (k * drawn); sa += (Noise((pa + o) * 14) - 0.5) * 0.55 + (Noise((pa + o) * 41 + 9) - 0.5) * fine; sb += (Noise((pb + o) * 14) - 0.5) * 0.55 + (Noise((pb + o) * 41 + 9) - 0.5) * fine; }
+    float streak = lerp(sa, sb, mix2) / 5 * 1.9 / sqrt(mix2 * mix2 + (1 - mix2) * (1 - mix2)) * 0.8 + 0.5, rim = 1 - smoothstep(0.3, 1.3, f.w);
+    float white = smoothstep(0.56, 1.0, streak + foam * 0.30 - 0.12 + rim * foam * 0.22) * saturate(foam * 2.2) * 0.72; float wrap = 0.55 + 0.45 * day;
+    lit = lerp(lit, (ambient_color.rgb + sun_color.rgb * wrap) * float3(0.90, 0.95, 1.0) * 0.30, white);
+    float3 h = normalize(l + vw); float s = saturate(dot(normalize(smooth_n + (nw - smooth_n) * 0.8), h)); lit += sun_spec_color.rgb * (pow(s, 90) * 0.12 + pow(s, 500) * 1.6) * (1 - white * 0.7) * saturate(f.w) * 0.33333;
+    return float4(max(lit, 0), edge);
+}
 float4 ps_full(float4 at : SV_POSITION) : SV_TARGET {
     int2 p = int2(at.xy); float2 px = 1 / float2(screen_w, screen_h), uv = at.xy * px; float4 f = field.SampleLevel(smp, uv, 0); float z = Z(p);
     if (f.w < 0.22 || z > NONE) discard;
@@ -84,6 +108,7 @@ float4 ps_full(float4 at : SV_POSITION) : SV_TARGET {
     float3 lit = back * exp(-tint.rgb * thick * tint.w * (1 - clear));
     lit += glow.rgb * light * (1 - exp(-thick * glow.w)) * 0.33333 * (1 - clear);
     // The colour is the 2007 formula (ps_distort in distort.fx): red goes down and blue goes up, more where drops overlap and at crinkles.
+    if (real > 0.5) return Real(back, uv, f, nw, smooth_n, vw, l, cv, pa, pb, flow, mix2, thick, foam, day, edge, per_px);
     float2 d = cv.xy * float2(1, -1) * 0.055 * saturate(dens); float i = min(abs(d.x + d.y) * 50, 1), heap = smoothstep(2.5, 7.0, f.w + (lerp(Noise(pa * 3.1), Noise(pb * 3.1), mix2) - 0.5) * 5) * smoothstep(0.3, 0.4, foam), boost = lerp(0.7, 1.5, pile) * saturate(dens) + 3 * heap * pile;   // one drop gave 1.5; piled-up drops added up, in patches
     float3 seen = ToScreen(lit) + i * (Mirror2007(d * 4.5) * 1.2 - 0.03) * 0.20 * lerp(0.6, 1, pile) + (i * 0.70 + 0.30) * float3(-0.20, 0, 0.10) * boost;
     lit = lerp(lit, ToLight(seen), clear);

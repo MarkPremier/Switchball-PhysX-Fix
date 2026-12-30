@@ -19,7 +19,7 @@ for i in range(ni):
 w = Path(tempfile.mkdtemp(dir=R / "test/out")); a.astype("<f4").tofile(w / "d.bin"); np.concatenate(tris).astype("<f4").tofile(w / "d.bin.geo")
 for f in ("PhysXLoader64_original.dll", "PhysXCore64.dll", "PhysXCooking64.dll", "cudart64_30_9.dll"): shutil.copy(R / "test/out" / f, w)
 for f in ("PhysXLoader64.dll", "rtest.exe"): shutil.copy(R / "dll/out" / f, w)
-(w / "physx_water").mkdir(); c = e + off
+(w / "physx_water").mkdir(); (w / "physx_water/settings.ini").write_text(os.environ.get("SET", "").replace(" ", "\n")); c = e + off
 r = subprocess.run([str(w / "rtest.exe"), "d.bin", lv[:lv.index("world")], sm, "o.ppm", *map(str, c), *map(str, to)], cwd=w, capture_output=True, text=True, timeout=100)
 print(lv, sm, "drops", len(a), "near", len(near), "exit", r.returncode, r.stdout.strip()[-1800:], r.stderr[-300:]); lg = w / "physx_water/log.txt"; print(lg.read_text()[-700:] if lg.exists() else "no log")
 if (w / "o.ppm").exists():
