@@ -1,0 +1,11 @@
+original2007/
+build/
+backup/
+__pycache__/
+dll/out/
+test/out/
+installer/out/
+dist/
+# the owner's own shortcuts for swport.py
+*.bat
+test/pecheck.py

@@ -1,0 +1,43 @@
+SWITCHBALL PHYSX MOD 0.9.0
+The PhysX card levels of Switchball (2007) in Switchball HD
+
+YOU NEED
+  - Switchball HD on Steam
+  - Switchball from 2007: the CD version or the free demo.
+    Only its data file is read. It does not have to start.
+
+INSTALL
+  1. Install the 2007 game or its demo.
+  2. Close Switchball HD.
+  3. Start SwitchballPhysXSetup.exe. If Windows warns that the program is
+     unknown, choose "More info" and "Run anyway"; it is not signed.
+  4. Check the two boxes. The first is the folder of Switchball HD, the
+     second the file switchball.batch of the 2007 game. Use Browse if one
+     is empty or wrong.
+  5. Press Install.
+
+PLAY
+  Choose Single Player, then the Ice, Cave, Cloud or Lava world. The PhysX
+  tile is the last one in the row. These levels do not count towards times,
+  medals or leaderboards.
+
+  "Open all worlds" unlocks all 30 single player levels. "Close them again"
+  undoes that. Both work the next time you choose Single Player.
+
+  The mod also changes how cloth tears in the normal levels. Put Steam in
+  offline mode, or remove the mod, before you play for the leaderboards.
+
+REMOVE
+  Start SwitchballPhysXSetup.exe and press Remove. If you opened all worlds
+  and want your own progress back, press "Close them again" and open Single
+  Player in the game once before that.
+
+AFTER A GAME UPDATE, or after Steam's "Verify integrity of game files",
+press Install again.
+
+PROBLEMS
+  Copy physx_water\log.txt from the game folder before you start the game
+  again, and attach it to a report:
+  https://github.com/MarkPremier/Switchball-PhysX-Fix/issues
+
+No game files are included. This is an unofficial fan project.
