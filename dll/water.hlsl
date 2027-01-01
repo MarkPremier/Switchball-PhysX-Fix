@@ -1,17 +1,31 @@
 // Turns the drops into one liquid surface: 1 nearest depth + thickness, 2 smooth the depth, 3 shade it over a copy of the scene.
 cbuffer cb_frame : register(b0) {              // the game's own per-frame block
     row_major float4x4 view_mtx, proj_mtx, vp_mtx;
-    float4 sun_dir, sun_color, sun_spec_color, ambient_color, fill_dir, fill_color, eye_pos;
+    float4 sun_dir, sun_color, sun_spec_color, ambient_color, fill_dir, fill_color, eye_pos, jitter_xy, glass_color_start, glass_color_end, sky_tint;
+    float4 proj_light_pos[4], proj_light_color[4]; row_major float4x4 proj_light_mtx[4]; uint4 proj_light_count; float4 time_fog_pad;      // y: how thick the fog is
 };
 cbuffer mine : register(b1) { float drop_size, ahead, screen_w, screen_h; float4 tint; float4 glow; float clock; float2 along; float ripple; float clear, pile, real, many; };
 struct Drop { float3 pos; float life; float3 vel; float density; };   // density here: twice a number that stays with the drop, plus 1 if it came from a cannon
 StructuredBuffer<Drop> drops : register(t0);
+// HD fades everything beyond 15 units into its picture of the sky (its world shader). The same formula for water and glass, which are drawn after that.
+static const uint SKY = 6144;      // every buffer begins with the sky picture, 6 sides of 32 x 32; the same number as in render.cpp
+float3 SkyAt(float3 d) {
+    float3 a = abs(d); float m = max(a.x, max(a.y, a.z)); uint side; float2 q;
+    if (a.x == m) { side = d.x > 0 ? 0 : 1; q = float2(d.x > 0 ? -d.z : d.z, -d.y); } else if (a.y == m) { side = d.y > 0 ? 2 : 3; q = float2(d.x, d.y > 0 ? d.z : -d.z); } else { side = d.z > 0 ? 4 : 5; q = float2(d.z > 0 ? d.x : -d.x, -d.y); }
+    float2 t = clamp((q / m * 0.5 + 0.5) * 32 - 0.5, 0, 31), f = frac(t); uint2 p = uint2(t), e = min(p + 1, 31); uint at = side * 1024;
+    return lerp(lerp(drops[at + p.y * 32 + p.x].pos, drops[at + p.y * 32 + e.x].pos, f.x), lerp(drops[at + e.y * 32 + p.x].pos, drops[at + e.y * 32 + e.x].pos, f.x), f.y);
+}
+float3 Fogged(float3 c, float3 place) {      // c: as the scene holds it, a third of HD's light
+    float3 to = place - eye_pos.xyz; float far = length(to), fog = min(saturate(time_fog_pad.y) * max(far - 15, 0), 0.95) * drops[0].life; if (!(fog > 0)) return c;
+    const float3 eye = float3(0.299, 0.587, 0.114); float3 sky = pow(SkyAt(to / far), 4) * sky_tint.rgb; sky = lerp(sky, dot(sky, eye), 0.25);
+    return lerp(lerp(c, dot(c, eye), fog), sky * 1.2 * 0.33333, fog);
+}
 struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 vel : TEXCOORD1; float foam : TEXCOORD2; float fade : TEXCOORD3; float z : TEXCOORD4; };
 V vs_drop(uint v : SV_VertexID, uint i : SV_InstanceID) {
-    uint n = (uint)many, copy = i / n; Drop d = drops[i % n]; V o; float gun = fmod(d.density, 2); float3 p = d.pos + d.vel * ahead;
+    uint n = (uint)many, copy = i / n; Drop d = drops[SKY + i % n]; V o; float gun = fmod(d.density, 2); float3 p = d.pos + d.vel * ahead;
     float3 c = mul(float4(p, 1), view_mtx).xyz, w = mul(float4(d.vel, 0), view_mtx).xyz;
     float s = length(w.xy); float2 ax = s > 0.3 ? w.xy / s : float2(1, 0);
-    float2 uv = float2(v & 1, v >> 1) * 2 - 1; float r = drop_size;
+    float2 uv = float2(v & 1, v >> 1) * 2 - 1; float r = drop_size * (gun > 0.5 ? 0.6 : 1);      // a cannon jet was half as wide as the tank water in 2007
     if (copy > 0) {                             // the realistic look: up to three droplets of fine spray around a fast drop
         float3 h = frac(sin((floor(d.density * 0.5) + copy * 4111.0) * float3(0.12989, 0.78233, 0.37719)) * float3(43758.5, 24634.6, 35791.1)); float fast = saturate((length(d.vel) - 2.0) / 5), g = frac(h.x * 91.7 + h.z);
         float turn = h.x * 6.2832, up = h.y * 2 - 1; float3 way = float3(cos(turn) * sqrt(1 - up * up), up, sin(turn) * sqrt(1 - up * up)); c += mul(float4(way * (0.10 + 0.17 * h.z * h.z) - d.vel * 0.02 * g, 0), view_mtx).xyz;
@@ -69,7 +83,8 @@ float3 Mirror2007(float2 d) {                   // what its little reflection pi
 // The realistic look (setting "real"): clear water that swallows red first, mirrors what is around it at flat angles, and turns white where it is fast and torn.
 float4 Real(float3 back, float2 uv, float4 f, float3 nw, float3 smooth_n, float3 vw, float3 l, float3 cv, float3 pa, float3 pb, float3 flow, float mix2, float thick, float foam, float day, float edge, float per_px) {
     float3 n = normalize(smooth_n + (nw - smooth_n) * 0.55), nv = mul(n, (float3x3)view_mtx); float3 all = ambient_color.rgb + sun_color.rgb * 0.55;
-    float deep = thick * 1.6; float3 lit = back * exp(-float3(1.05, 0.30, 0.18) * deep) + (glow.rgb * 0.20 + float3(0.01, 0.045, 0.06)) * all * 0.33333 * (1 - exp(-deep * 0.9));      // glow keeps each world's own hue
+    float jet = smoothstep(0.30, 0.38, foam), deep = thick * 1.6; float3 lit = back * exp(-lerp(float3(1.05, 0.30, 0.18), float3(5.0, 2.0, 0.45), jet) * deep)      // the 2007 jets were a deep blue, darker where they pile up
+        + (glow.rgb * 0.20 + float3(0.01, 0.045, 0.06)) * all * 0.33333 * (1 - exp(-deep * 0.9));      // glow keeps each world's own hue
     // What it mirrors: the picture itself, looked up in the direction of the reflection, over a plain sky and ground.
     float3 r = reflect(-vw, n), rv = mul(r, (float3x3)view_mtx); float3 sky = all * lerp(float3(0.20, 0.23, 0.26), float3(0.95, 1.0, 1.08), smoothstep(-0.25, 0.75, r.y)) * 0.33333;
     float2 at = uv + rv.xy * float2(1, -1) * float2(screen_h / screen_w, 1) * 0.28; float in_view = saturate(8 * min(min(at.x, 1 - at.x), min(at.y, 1 - at.y))) * saturate(rv.z * 2 + 0.6);
@@ -78,7 +93,7 @@ float4 Real(float3 back, float2 uv, float4 f, float3 nw, float3 smooth_n, float3
     float3 go = flow / max(length(flow), 0.01); float drawn = lerp(0.02, 0.075, saturate(length(flow) / 4)), sa = 0, sb = 0, fine = 0.45 * saturate(2.2 - per_px * 140);
     [unroll] for (int k = -2; k <= 2; k++) { float3 o = go * (k * drawn); sa += (Noise((pa + o) * 14) - 0.5) * 0.55 + (Noise((pa + o) * 41 + 9) - 0.5) * fine; sb += (Noise((pb + o) * 14) - 0.5) * 0.55 + (Noise((pb + o) * 41 + 9) - 0.5) * fine; }
     float streak = lerp(sa, sb, mix2) / 5 * 1.9 / sqrt(mix2 * mix2 + (1 - mix2) * (1 - mix2)) * 0.8 + 0.5, rim = 1 - smoothstep(0.3, 1.3, f.w);
-    float white = smoothstep(0.56, 1.0, streak + foam * 0.30 - 0.12 + rim * foam * 0.22) * saturate(foam * 2.2) * 0.72; float wrap = 0.55 + 0.45 * day;
+    float white = smoothstep(0.56, 1.0, streak + foam * 0.30 - 0.12 + rim * foam * 0.22) * saturate(foam * 2.2) * lerp(0.72, 0.20, jet); float wrap = 0.55 + 0.45 * day;
     lit = lerp(lit, (ambient_color.rgb + sun_color.rgb * wrap) * float3(0.90, 0.95, 1.0) * 0.30, white);
     float3 h = normalize(l + vw); float s = saturate(dot(normalize(smooth_n + (nw - smooth_n) * 0.8), h)); lit += sun_spec_color.rgb * (pow(s, 90) * 0.12 + pow(s, 500) * 1.6) * (1 - white * 0.7) * saturate(f.w) * 0.33333;
     return float4(max(lit, 0), edge);
@@ -108,7 +123,7 @@ float4 ps_full(float4 at : SV_POSITION) : SV_TARGET {
     float3 lit = back * exp(-tint.rgb * thick * tint.w * (1 - clear));
     lit += glow.rgb * light * (1 - exp(-thick * glow.w)) * 0.33333 * (1 - clear);
     // The colour is the 2007 formula (ps_distort in distort.fx): red goes down and blue goes up, more where drops overlap and at crinkles.
-    if (real > 0.5) return Real(back, uv, f, nw, smooth_n, vw, l, cv, pa, pb, flow, mix2, thick, foam, day, edge, per_px);
+    if (real > 0.5) { float4 o = Real(back, uv, f, nw, smooth_n, vw, l, cv, pa, pb, flow, mix2, thick, foam, day, edge, per_px); return float4(Fogged(o.rgb, pw), o.a); }
     float2 d = cv.xy * float2(1, -1) * 0.055 * saturate(dens); float i = min(abs(d.x + d.y) * 50, 1), heap = smoothstep(2.5, 7.0, f.w + (lerp(Noise(pa * 3.1), Noise(pb * 3.1), mix2) - 0.5) * 5) * smoothstep(0.3, 0.4, foam), boost = lerp(0.7, 1.5, pile) * saturate(dens) + 3 * heap * pile;   // one drop gave 1.5; piled-up drops added up, in patches
     float3 seen = ToScreen(lit) + i * (Mirror2007(d * 4.5) * 1.2 - 0.03) * 0.20 * lerp(0.6, 1, pile) + (i * 0.70 + 0.30) * float3(-0.20, 0, 0.10) * boost;
     lit = lerp(lit, ToLight(seen), clear);
@@ -117,5 +132,33 @@ float4 ps_full(float4 at : SV_POSITION) : SV_TARGET {
     lit = lerp(lit, sky * 0.33333, fres * lerp(0.65, 0.28, clear) * saturate(f.w));
     lit += sun_spec_color.rgb * (pow(s, 48) * 0.10 + pow(s, 300) * 0.9) * saturate(f.w) * 0.33333;                 // the wide one is the 2007 shader's, the sharp one gives the glints
     lit = lerp(lit, sky * 0.45, saturate(foam * lerp(0.55, 0.12, clear)));
-    return float4(max(lit, 0), edge);
+    return float4(Fogged(max(lit, 0), pw), edge);
+}
+// ---- The water cannon's glass bowl as 2007 drew it: only its nearest skin, which bends the picture behind it and tints it blue. HD's two skins with pale edges are
+// taken out in bulb.cpp. Colours are worked out as they look on screen, like the 2007 shaders did, then turned back into HD's light values.
+// The domes on the water tanks and the glass tubes get the same glass. Here drops holds one line for each glass (its middle), then corners: position, vel the normal, density which glass it belongs to.
+// ahead is where the corners being drawn start. tint is twice the 2007 g_glass_color, glow.xyz its g_light_color.
+struct G { float4 pos : SV_POSITION; float3 n : TEXCOORD0; float3 p : TEXCOORD1; nointerpolation uint own : TEXCOORD2; };
+G vs_globe(uint v : SV_VertexID) { Drop d = drops[SKY + v + (uint)ahead]; G o; o.own = (uint)d.density; float3 c = mul(float4(d.pos, 1), view_mtx).xyz; if (d.life > 0.5) c *= 0.997; o.pos = mul(float4(c, 1), proj_mtx); o.n = d.vel; o.p = d.pos; return o; }
+float3 Seen(float3 c) { c = max(c, 0) * 2.6; return saturate(pow(c / (1 + c), 0.39) * 1.4 - 0.23); }                      // HD's tone curve
+float3 Light(float3 s) { float3 y = pow((saturate(s) + 0.23) / 1.4, 1 / 0.39); return y / (1 - y) / 2.6; }                // and back
+struct Lay { float4 c : SV_TARGET0; float4 cover : SV_TARGET1; };      // the second only says how much of the first counts
+float2 Fold(float2 p) { return 1 - abs(1 - abs(p)); }      // past the edge of the screen the picture is mirrored, as in 2007
+// This is glass.fx (technique refractive_geometry_single, then highlights_and_fog) and distort.fx, number for number. The one thing the files do not say is that the view direction 2007 fed them was
+// worked out without the glass's place in the level: as if it stood at the level's origin. So the picture is taken from well beside the glass and turns over towards its rim. Measured in
+// recording 6Zg90sw3wAw (test/lit07.py): with the real view direction the likeness is 0.29, with this one 0.77.
+Lay ps_globe(G i) {
+    Drop own = drops[SKY + i.own]; float3 n = normalize(i.n), e = normalize(eye_pos.xyz - i.p); float face = dot(n, e);
+    bool flat = glow.w > 0.5;      // globe = 2: the original's own triangles, seen and hidden as whole triangles, and its normal as it runs between the corners
+    if (flat) { float3 g = cross(ddx(i.p), ddy(i.p)); if (dot(g, i.n) * dot(g, e) <= 0) discard; face = saturate(face); } else if (face <= 0) discard;
+    float2 a = mul(float4(flat ? i.n : n, 0), view_mtx).xy, v = normalize(mul(float4(i.p - own.pos - eye_pos.xyz, 0), view_mtx).xyz).xy, at = i.pos.xy / float2(screen_w, screen_h);
+    float2 shift = clamp((v - 2 * dot(v, a) * a) * 0.6, -0.6, 0.6) * 0.1 * float2(16.0 / 9 * screen_h / screen_w, 1) * proj_mtx[1][1] / 2.144;      // 2.144: the lens of 2007, 50 degrees; HD's is wider
+    float3 c = 0; float2 dx = ddx(shift) + float2(1 / screen_w, 0), dy = ddy(shift) + float2(0, 1 / screen_h);      // eight samples a dot: the bend squeezes a lot of picture into some dots, which would flicker
+    for (int k = 0; k < 8; k++) { float2 o = dx * ((k + 0.5) / 8 - 0.5) + dy * (frac(k * 0.375 + 0.0625) - 0.5), q = at + o, s = shift; c += Seen(float3(scene.SampleLevel(smp, Fold(q + s * 1.09), 0).r, scene.SampleLevel(smp, Fold(q + s), 0).g, scene.SampleLevel(smp, Fold(q + s * 0.91), 0).b)); }
+    c /= 8;
+    float3 sun = -normalize(sun_dir.xyz); float lit = saturate(dot(n, sun)), shine = lit > 0 ? pow(saturate(dot(n, normalize(e + sun))), 48) : 0;
+    c = saturate(saturate(c * tint.rgb) + (glow.rgb * shine + pow(1 - face, 3.5) * lit) * 2) * lerp(tint.rgb * 0.15, 1, saturate(lit + pow(face, 1.5) + 0.5));
+    Lay o; o.c = float4(Fogged(Light(c), i.p), saturate((length(eye_pos.xyz - i.p) - 5) / 25)); o.cover = flat ? 1 : saturate(face / max(fwidth(face), 1e-4));      // soft outline; HD softens far things by the alpha
+    if (many > 0 && Z(int2(i.pos.xy)) < i.pos.w - 0.05) o.cover *= 1 - 0.6 * smoothstep(0.22, 0.6, field.SampleLevel(smp, at, 0).w);      // water in front of the glass stays visible
+    return o;
 }

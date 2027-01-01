@@ -82,6 +82,7 @@ static class Convert07 {
         t = Regex.Replace(t, "<object type=\"PLAYER_SPAWNPOINT\".*?</object>", m => { int n = m.Value.Contains("name=\"first_spawnpoint\" value=\"true\"") ? 0 : ++k;
             return Regex.Replace(m.Value, "([ \\t]*)(<param name=\"powerball_can_spawn\")", q => q.Groups[1].Value + "<param name=\"order_number\" value=\"" + n + "\" data_type=\"int\" />\n" + q.Groups[1].Value + q.Groups[2].Value); }, RegexOptions.Singleline);
         t = Regex.Replace(t, "    <object type=\"WATERCANNON_BARREL\".*?\\n    </object>\\n", new MatchEvaluator(Cannon), RegexOptions.Singleline);
+        t = Regex.Replace(t, "(<object type=\"PIPE_GLASS(?:_START|_BEND_SHORT)?\" [^>]*? pos_x=\")([^\"]*)\"", m => m.Groups[1].Value + F(double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) + 0.005) + "\"");      // glass tubes stand 0.005 aside: the regular Cloud 5 has 20 of them in the very same places, and the DLL must tell them apart
         if (t.Contains("name=\"first_waypoint_id\" value=\"2818\"") && !t.Contains("id=\"2818\"")) t = t.Replace("</level>", Exit + "</level>");
         XDocument.Parse(t); return t.Replace("\n", "\r\n");
     }
@@ -98,6 +99,7 @@ static class Convert07 {
             L.Add("emitter " + eid + " " + F3(V(e, "pos")) + " " + F3(V(e, "right")) + " " + F3(V(e, "up")) + " " + Par(e)["particle_lifetime"]);
             foreach (var x in objs.Where(o => A(o, "type") == "FLUID_DRAIN")) { string to = Par(x)["attached_to_id"]; if (to == eid || to == oid) L.Add("drain " + string.Join(" ", new[] { "pos", "right", "up", "forward" }.Select(k => F3(V(x, k).Select(c => c * (k != "pos" ? 0.125 : 1)))))); }
         }
+        foreach (var o in objs) { int kind = Array.IndexOf(new[] { "PIPE_GLASS", "PIPE_GLASS_START", "PIPE_GLASS_BEND_SHORT" }, A(o, "type")) + 2; if (kind < 2) continue; var p = V(o, "pos"); p[0] += 0.005; L.Add("tube " + kind + " " + F3(p) + " " + F3(V(o, "right")) + " " + F3(V(o, "up"))); }
         var gears = objs.Where(o => A(o, "type") == "WATERWHEEL_GEARWHEEL").ToList();
         foreach (var s in objs.Where(o => A(o, "type") == "WATERWHEEL_STAND")) {
             var p = Par(s); var k = new Dictionary<string, XElement>(); foreach (var c in s.Elements("object")) k[A(c, "type")] = c; string ax = F3(V(s, "forward")), act; if (!p.TryGetValue("object_to_activate", out act)) act = "0";
@@ -114,7 +116,7 @@ static class Convert07 {
 
 // ---------------------------------------------------------------- install, remove
 class Mod {
-    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.2";
+    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.3";
     const string TestedExe = "41ecfee8cc01abe478d58af17ef562d38ef8b8636322a3e8091a216e93a422b2";
     static readonly string[] Levels = { "caveworld5", "cloudworld5", "iceworld6", "lavaworld4" }, Worlds = { "cave", "cloud", "ice", "lava" }, LevelHash = {
         "51464cb57c083d2dcfa0d65d6a6f30018162dd5b59fb00235c6426540c424f07", "15d5e308ae7f43d5c654f27187fe7f7996a6480702126f1a71bdcb7ca09b533c", "0317746f2f35f3c067d7e1a999dbca74360f6de176eac697328f662c8e35e357", "459771459e554b35a3567a6d12661a0f4fa3f22aa9abbfe3f6fc39d3fdbf1ab4" };

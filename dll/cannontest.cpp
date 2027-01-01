@@ -1,0 +1,59 @@
+// cannontest <switchball.exe> : the game's own cannon code (mapped, never started) on the cannon of PhysX Ice World 6, without and with the mod.
+// Checks the hinges it asks PhysX for, how long a press of fire sprays, and where the camera goes.
+#include <windows.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <array>
+static BYTE* x; static int bad; static void Ok(bool ok, const char* w) { printf("%s %s\n", ok ? "ok " : "BAD", w); bad += !ok; }
+template <class T> static void Set(unsigned rva, T v) { DWORD o; VirtualProtect(x + rva, sizeof v, PAGE_EXECUTE_READWRITE, &o); memcpy(x + rva, &v, sizeof v); }
+static void Put(unsigned rva, void* fn) { DWORD o; VirtualProtect(x + rva, 16, PAGE_EXECUTE_READWRITE, &o); BYTE j[12] = { 0x48, 0xB8 }; memcpy(j + 2, &fn, 8); j[10] = 0xFF; j[11] = 0xE0; memcpy(x + rva, j, 12); }
+static unsigned Crc(const char* s) { unsigned c = ~0u; for (; *s; s++) { c ^= (BYTE)*s; for (int i = 0; i < 8; i++) c = c >> 1 ^ (0xEDB88320 & (0u - (c & 1))); } return ~c; }
+typedef std::array<BYTE, 0x58> Hinge; static std::vector<Hinge> hinges; static float g_m[5][16]; static std::vector<unsigned> moved;
+static bool Nop() { return false; } static void Join(void*, BYTE* d) { Hinge h; memcpy(h.data(), d, h.size()); hinges.push_back(h); }
+static void Flag(void*, unsigned part) { moved.push_back(part); }
+static void Local(void*, float* o, const float* v, unsigned part) { if (part > 4) { o[0] = o[1] = o[2] = 0; return; } float* m = g_m[part]; for (int i = 0; i < 3; i++) o[i] = v[0] * m[i] + v[1] * m[4 + i] + v[2] * m[8 + i] + m[12 + i]; }
+static int g_key[2]; static bool Input(unsigned a, unsigned s) { return a == 0x295 ? g_key[0] == (int)s : a == 0x10a ? g_key[1] == (int)s : false; }      // what the real one answers: 2 in the first frame, 8 after it
+static LONG WINAPI Crash(EXCEPTION_POINTERS* e) { printf("BAD crash %08lx", e->ExceptionRecord->ExceptionCode); CONTEXT c = *e->ContextRecord; for (int i = 0; i < 8 && c.Rip; i++) { HMODULE m = 0; GetModuleHandleExA(6, (LPCSTR)c.Rip, &m); printf(" %s+%llx", (BYTE*)m == x ? "game" : m == GetModuleHandleA(0) ? "test" : "dll", (unsigned long long)(c.Rip - (DWORD64)m)); DWORD64 b, ef; void* h; auto* f = RtlLookupFunctionEntry(c.Rip, &b, 0); if (!f) { c.Rip = *(DWORD64*)c.Rsp; c.Rsp += 8; } else RtlVirtualUnwind(0, b, c.Rip, f, &c, &h, &ef, 0); } printf("\n"); TerminateProcess(GetCurrentProcess(), 7); return 0; }
+// Same hinges? Bytes 9 to 11 are filler after a one-byte field, which the game never sets; anything else that differs is named.
+static bool Same(const std::vector<Hinge>& a, const std::vector<Hinge>& b) { if (a.size() != b.size()) return false; bool ok = true; for (size_t i = 0; i < a.size(); i++) for (int k = 0; k < 0x54; k++) if ((k < 9 || k > 11) && a[i][k] != b[i][k]) { printf("    hinge %d byte %d: %02x, %02x\n", (int)i, k, a[i][k], b[i][k]); ok = false; } return ok; }
+static BYTE g_cam[0x400], g_obj[0x400]; static float g_at[3]; static bool Place(void*, const float* p) { memcpy(g_at, p, 12); return true; } static float g_mouse[2]; static bool Aim(BYTE* o) { ((float*)(o + 0x200))[0] += g_mouse[0]; ((float*)(o + 0x200))[1] += g_mouse[1]; return false; } static unsigned hash[5];
+int main(int c, char** v) { setvbuf(stdout, 0, _IONBF, 0); SetUnhandledExceptionFilter(Crash); if (c < 2) return 1;
+    HMODULE L = LoadLibraryA("PhysXLoader64.dll"); x = (BYTE*)LoadLibraryExA(v[1], 0, DONT_RESOLVE_DLL_REFERENCES); if (!L || !x) { printf("BAD not loaded %lu\n", GetLastError()); return 1; }
+    auto* nt = (IMAGE_NT_HEADERS*)(x + ((IMAGE_DOS_HEADER*)x)->e_lfanew);
+    for (auto* i = (IMAGE_IMPORT_DESCRIPTOR*)(x + nt->OptionalHeader.DataDirectory[1].VirtualAddress); i->Name; i++) { const char* n = (char*)x + i->Name; if (_strnicmp(n, "api-ms-win-crt", 14) && _strnicmp(n, "vcruntime", 9)) continue; HMODULE m = LoadLibraryA(n); if (!m) { printf("BAD no %s\n", n); return 1; }
+        auto *a = (IMAGE_THUNK_DATA*)(x + i->OriginalFirstThunk), *f = (IMAGE_THUNK_DATA*)(x + i->FirstThunk); for (; a->u1.AddressOfData; a++, f++) if (!(a->u1.Ordinal >> 63)) Set((unsigned)((BYTE*)f - x), (void*)GetProcAddress(m, (char*)x + a->u1.AddressOfData + 2)); }
+    // names the code looks up once: filled in here, and marked as done
+    struct { unsigned done, val; const char* n; } names[] = { { 0x4951a8, 0x4954c0, "CANNON_STAND" }, { 0x494c78, 0x495534, "CANNON_BARREL" }, { 0x494a90, 0x494fd0, "CANNON_LID" }, { 0x494ff4, 0x494c98, "CANNON_FOOT" }, { 0x494fec, 0x4953e0, "CANNONBALL_SMALL" }, { 0x494e04, 0x4956b4, "SQ_CANNON_FIRE" } };
+    for (auto& n : names) { Set(n.done, (int)0x80000000); Set(n.val, Crc(n.n)); }
+    // parts of the cannon
+    static void* pv[0x400 / 8]; for (auto& p : pv) p = (void*)Nop; pv[0x1c0 / 8] = (void*)Join; pv[0x90 / 8] = (void*)Local; pv[0x270 / 8] = (void*)Flag; static void* phys[2] = { pv }; static int head[8]; static BYTE inst[0x100]; *(void**)inst = head; *(void**)(inst + 8) = phys; *(int*)(inst + 0x60) = 5; *(void**)(inst + 0x68) = hash; *(void**)(inst + 0x80) = g_m;
+    auto pose = [&](float yaw, float pitch) { const float at[5][3] = { { 50.5275f, 9.9565f, 17.5074f }, { 50.5275f, 10.1965f, 17.5074f }, { 50.5275f, 10.9565f, 17.5074f }, { 50.5275f, 10.4565f, 18.0674f }, { 50.5275f, 11.4265f, 17.5874f } };
+        for (int p = 0; p < 5; p++) { float y = p ? yaw : 0, t = p >= 2 ? pitch : 0, cy = cosf(y), sy = sinf(y), ct = cosf(t), st = sinf(t); float m[16] = { cy, 0, -sy, 0, sy * st, ct, cy * st, 0, sy * ct, -st, cy * ct, 0, at[p][0], at[p][1], at[p][2], 1 }; memcpy(g_m[p], m, 64); } };
+    static void* ball[2]; static BYTE bi[0x100]; ball[0] = nullptr; static BYTE ballObj[0x200]; *(void**)(ballObj + 8) = bi; *(void**)bi = pv; *(void**)(bi + 8) = phys; *(void**)ballObj = pv; (void)ball;
+    auto fresh = [&](bool water) { const char* w[5] = { "CANNON_FOOT", "WATERCANNON_STAND", "WATERCANNON_BARREL", "CANNON_LID", "WATERCANNON_TANK" }; for (int i = 0; i < 5; i++) hash[i] = Crc(!water && i && i < 3 ? w[i] + 5 : w[i]);
+        memset(g_obj, 0, sizeof g_obj); *(void**)g_obj = x + 0x35e1d0; *(void**)(g_obj + 8) = inst; *(int*)(g_obj + 0x108) = 990; *(int*)(g_obj + 0x1a8) = 3; g_obj[0x208] = 1; /* no search for a ball */ *(void**)(g_obj + 0x1d8) = ballObj; *(void**)(g_obj + 0x278) = ballObj; hinges.clear(); moved.clear(); };
+    auto setup = (void (*)(void*, int))(x + 0x25fc0); pose(0, 0);
+    fresh(false); setup(g_obj, 8); auto normal = hinges; auto free0 = moved; fresh(true); setup(g_obj, 8); auto before = hinges; auto part = [](Hinge& h, int i) { return *(unsigned*)(h.data() + i * 4); };
+    printf("normal cannon: %d hinges, foot-stand %u-%u, stand-barrel %u-%u\nHD's water cannon: foot-stand %u-%x\n", (int)normal.size(), part(normal[0], 0), part(normal[0], 1), part(normal[1], 0), part(normal[1], 1), part(before[0], 0), part(before[0], 1));
+    Ok(normal.size() == 3 && part(normal[0], 1) == 1, "test bench: a normal cannon gets its three hinges"); Ok(part(before[0], 1) == 0x10003, "the fault shows: HD gives the water cannon no left-right hinge");
+    Put(0x263380, (void*)Input); Put(0xd4070, (void*)Place); Put(0x70780, (void*)Nop); Put(0xd7d50, (void*)Nop); Put(0x28c30, (void*)Aim); Put(0x91320, (void*)Nop); Put(0x304da0, (void*)Nop); Set(0x438878, (void*)nullptr); *(void**)g_cam = x + 0x389e40; Set(0x438500, (void*)g_cam);
+    auto frame = [&](float dt) { void** vt = *(void***)g_obj; return ((bool (*)(void*, unsigned, float))vt[3])(g_obj, 16, dt); }; float *eye = (float*)(g_cam + 0x120), *at = (float*)(g_cam + 0x12c);
+    fresh(false); setup(g_obj, 8); *(int*)(g_obj + 0x1ac) = 4; frame(0.016f); float he[3], ha[3]; memcpy(he, eye, 12); memcpy(ha, at, 12); printf("HD camera: eye %.3f %.3f %.3f looks at %.3f %.3f %.3f\n", he[0], he[1], he[2], ha[0], ha[1], ha[2]); Ok(fabsf(he[1] - 11.7565f) < 1e-3f && fabsf(he[2] - 19.0074f) < 1e-3f, "test bench: HD's camera is where it was worked out to be");
+    printf("HD holds the ball at z %.3f, the water starts at 16.859\n", g_at[2]); Ok(fabsf(g_at[2] - 16.3074f) < 1e-3f && fabsf(g_at[1] - 10.9565f) < 1e-3f, "the fault shows: HD holds the ball right in front of the water");
+    ((void (*)(BYTE*))GetProcAddress(L, "Water_TestGame"))(x); auto view = (void (*)(float))GetProcAddress(L, "Water_TestView"); auto held = (int (*)(void*))GetProcAddress(L, "Water_TestHeld");
+    fresh(true); setup(g_obj, 8); Ok(Same(hinges, normal), "water cannon: same three hinges as a normal cannon"); Ok(moved == free0 && !moved.empty() && moved[0] == 1, "water cannon: the stand is set free like a normal one"); Ok(held(g_obj) == 0, "water cannon known to the mod");
+    *(int*)(g_obj + 0x1ac) = 4;
+    for (int k = 0; k < 2; k++) { int on = 0, lost = 0; for (int i = 0; i < 90; i++) { g_key[k] = i < 10 ? 0 : i == 10 ? 2 : i < 70 ? 8 : 0; if (!frame(0.016f)) lost++; int h = held(g_obj); on += h; if (h != (i >= 10 && i < 70)) lost++; } printf("%s held for 60 frames: sprays %d\n", k ? "mouse" : "key", on); Ok(on == 60 && !lost, "sprays from press to release"); }
+    for (int i = 0; i < 20; i++) { g_key[1] = 8; frame(0.016f); } Ok(held(g_obj) == 0, "a button already down when the cannon is entered does not spray"); g_key[1] = 0; Ok(*(int*)(g_obj + 0x1ac) == 4, "the ball is not shot out");
+    g_key[1] = 2; frame(0.016f); *(int*)(g_obj + 0x1ac) = 5; g_key[1] = 8; frame(0.016f); Ok(held(g_obj) == 0, "leaving the cannon stops the water"); g_key[1] = 0;
+    float worstBall = 0; for (float yaw : { 0.f, 0.22f, -0.22f }) { pose(yaw, 0.2f); fresh(true); setup(g_obj, 8); *(int*)(g_obj + 0x1ac) = 4; frame(0.016f); float w[3]; const float l[3] = { 0, -0.05f, 0.42f }; Local(0, w, l, 2); for (int i = 0; i < 3; i++) worstBall = fmaxf(worstBall, fabsf(w[i] - g_at[i])); } Ok(worstBall < 1e-4f, "water cannon: the ball stays in the hatch, whichever way the barrel points"); pose(0, 0);
+    fresh(true); setup(g_obj, 8); *(int*)(g_obj + 0x1ac) = 4; float* turn = (float*)(g_obj + 0x200); g_mouse[0] = 0.05f; g_mouse[1] = -0.02f; frame(0.016f); frame(0.016f); printf("two frames of 50 and -20 counts turn it %.4f and %.4f (HD 0.1, -0.04)\n", turn[0], turn[1]); Ok(fabsf(turn[0] - 0.03f) < 1e-5f && fabsf(turn[1] + 0.012f) < 1e-5f, "water cannon: the mouse turns it at 0.3 of HD's speed");
+    fresh(false); setup(g_obj, 8); *(int*)(g_obj + 0x1ac) = 4; frame(0.016f); Ok(fabsf(turn[0] - 0.05f) < 1e-6f && fabsf(g_at[2] - 16.3074f) < 1e-3f, "normal cannon: HD's mouse speed and ball place"); g_mouse[0] = g_mouse[1] = 0; fresh(true); setup(g_obj, 8);
+    // frame time reaches the game's own timer
+    *(int*)(g_obj + 0x1ac) = 5; *(float*)(g_obj + 0x210) = 0; frame(0.016f); frame(0.016f); printf("timer after two frames of 0.016: %.4f\n", *(float*)(g_obj + 0x210)); Ok(fabsf(*(float*)(g_obj + 0x210) - 0.032f) < 1e-5f, "frame time passes through unchanged");
+    float worst = 0; for (float yaw : { 0.f, 0.22f, -0.22f }) for (float pitch : { 0.f, 0.3f, -0.3f }) { pose(yaw, pitch); fresh(true); setup(g_obj, 8); *(int*)(g_obj + 0x1ac) = 4; frame(0.016f); float w[3], a[3]; const float l[3] = { 0, 2.9f, 3.0f }, m[3] = { 0, 0.57f, 0 }; Local(0, w, l, 2); Local(0, a, m, 2); for (int i = 0; i < 3; i++) worst = fmaxf(worst, fmaxf(fabsf(w[i] - eye[i]), fabsf(a[i] - at[i]))); if (!pitch) printf("turned %+.2f: eye %.2f %.2f %.2f looks at %.2f %.2f %.2f\n", yaw, eye[0], eye[1], eye[2], at[0], at[1], at[2]); }
+    printf("camera off by at most %.5f\n", worst); Ok(worst < 2e-3f, "the 2007 camera follows the barrel, left and right, up and down");
+    pose(0, 0); view(0); frame(0.016f); Ok(!memcmp(he, eye, 12) && !memcmp(ha, at, 12), "switched off: HD's camera exactly"); view(1); fresh(false); setup(g_obj, 8); Ok(Same(hinges, normal) && held(g_obj) == -1, "a normal cannon is left alone"); *(int*)(g_obj + 0x1ac) = 4; frame(0.016f); Ok(!memcmp(he, eye, 12) && !memcmp(ha, at, 12), "a normal cannon keeps HD's camera");
+    printf("%d bad\n", bad); return bad; }

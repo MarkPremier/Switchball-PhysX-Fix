@@ -11,7 +11,7 @@
 #include <sstream>
 #include <fstream>
 
-Settings g_set; std::mutex g_dropLock; std::vector<Drop> g_drops; std::string g_worldName, g_dir; HMODULE g_self;
+Settings g_set; std::mutex g_dropLock; std::vector<Drop> g_drops; std::vector<Globe> g_globes; std::string g_worldName, g_dir; HMODULE g_self;
 LARGE_INTEGER g_dropTime; static FILE* g_log; static std::mutex g_logLock;
 void Log(const char* f, ...) {
     std::lock_guard<std::mutex> l(g_logLock);
@@ -27,16 +27,16 @@ void* PatchSlot(void** slot, void* fn) {
 struct Box { NxVec3 c, r, u, f; NxVec3 lo, hi; };
 struct Source {                                   // a tank or a water cannon with its emitter, drains and fluid
     bool cannon = false, open = false, locked = false; int id = 0, emitterId = 0;
-    NxVec3 pos, tapPos, right, up, fwd, barrelPos, glassPos, ePos, eDir, eUp; float life = 10, floor = -1e9f; NxVec3 zlo, zhi; std::vector<Box> drains;
-    NxActor *body = nullptr, *tap = nullptr, *barrel = nullptr, *glass = nullptr; NxJoint *slider = nullptr, *weld = nullptr;
+    NxVec3 pos, tapPos, right, up, fwd, barrelPos, glassPos, ePos, eDir, eUp; float life = 10, floor = -1e9f; unsigned tick = 0; NxVec3 zlo, zhi; std::vector<Box> drains;
+    NxActor *body = nullptr, *tap = nullptr, *barrel = nullptr, *glass = nullptr; NxJoint *slider = nullptr, *weld = nullptr; NxActor* held = nullptr;      // held: the player's ball in a manned cannon
     NxFluid* fluid = nullptr; NxFluidEmitter* em = nullptr; NxMat34 eLocal; bool flowing = false, failed = false;
-    std::vector<Drop> buf; std::vector<NxU32> ids, hit; std::vector<NxVec3> normal; std::map<NxU32, NxVec3> before; NxU32 n = 0; bool here = false, handOpen = false;
+    std::vector<Drop> buf; std::vector<NxU32> ids, hit; std::vector<NxVec3> normal; std::map<NxU32, NxVec3> before; NxU32 n = 0; bool here = false, handOpen = false; NxBounds3 land; std::vector<NxBounds3> wood; int landAsk = 0;      /* land: planks that the water falls on */
 };
 struct Gear { NxVec3 pos, axis; float sign; NxActor* a = nullptr; NxMat34 rest; };
 struct Wheel { int id = 0, target = 0; NxVec3 pos, axis, contact; NxActor* a = nullptr; NxMat34 rest; float speed = 0, angle = 0, sign = 0; bool on = false; int calm = 0, tell = 0; std::vector<Gear> gears; };
 struct Fric { std::string name; float s, d, r, ns, nd; };
-struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; unsigned steps = 0; bool fricDone = false; };
-static Level* g_level; static std::string g_pending; static std::mutex g_pendingLock; static bool g_havePending; static std::atomic<bool> g_wetLevel;
+struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; std::vector<Globe> tubes; unsigned steps = 0; bool fricDone = false; };
+static Level* g_level; static std::string g_pending; static std::mutex g_pendingLock; static bool g_havePending; static std::atomic<bool> g_wetLevel; bool WetLevel() { return g_wetLevel; }
 static NxScene *g_scene, *g_next; static std::string g_slot; struct Watch { std::string what; NxVec3 p; }; static std::vector<Watch> g_watch;      // HD makes a new scene for every level
 static NxPhysicsSDK* g_sdk; static std::atomic<bool> g_oldBall;      // g_oldBall: the 2007 ball was in this level, even if only for a moment
 
@@ -47,6 +47,7 @@ static bool LoadLevel(const std::string& slot, Level& L) {
         std::istringstream s(line); std::string k; s >> k;
         if (k == "level") s >> L.name; else if (k == "world") s >> L.world;
         else if (k == "tank") { Source x; int o; s >> x.id; x.pos = V(s); s >> o; x.open = o != 0; x.tapPos = V(s); x.right = V(s); x.up = V(s); L.src.push_back(x); }
+        else if (k == "tube") { int kind; s >> kind; NxVec3 p = V(s), r = V(s), u = V(s), f = r.cross(u); if (s && kind >= 2 && kind <= 4) L.tubes.push_back({ { r.x, r.y, r.z, u.x, u.y, u.z, f.x, f.y, f.z, p.x, p.y, p.z }, kind }); }
         else if (k == "cannon") { Source x; std::string b; x.cannon = true; s >> x.id; x.pos = V(s); s >> b; x.locked = b == "locked"; x.barrelPos = V(s); x.fwd = V(s); x.up = V(s); x.glassPos = V(s); L.src.push_back(x); }
         else if (k == "emitter" && !L.src.empty()) { Source& x = L.src.back(); s >> x.emitterId; x.ePos = V(s); x.eDir = V(s); x.eUp = V(s); s >> x.life; }
         else if (k == "drain" && !L.src.empty()) {
@@ -60,6 +61,8 @@ static bool LoadLevel(const std::string& slot, Level& L) {
         if (!s && !s.eof()) Log("bad line in %s: %s", slot.c_str(), line.c_str());
     }
     // 2007 removed tank water in a box right under the end of the trough, and a spill box under the trough pokes through its floor there. No removal in that end zone: the water falls off the level.
+    // Water cannons stood in a cage of such boxes, four units to each side, which made the jet vanish in mid-air. They get no removal at all down to the same depth.
+    if (g_set.fall > 0) for (Source& x : L.src) if (x.cannon) { x.drains.clear(); x.floor = x.pos.y - g_set.fall; x.life = g_set.cannonLife; Log("cannon %d: water falls to %.1f", x.id, x.floor); }
     if (g_set.fall > 0) for (Source& x : L.src) if (!x.cannon && !x.drains.empty()) {
         Box low = x.drains[0]; for (const Box& b : x.drains) if (b.c.y < low.c.y) low = b;
         x.zlo = low.lo - NxVec3(1.7f, 0, 1.7f); x.zhi = low.hi + NxVec3(1.7f, 0, 1.7f); x.floor = low.c.y - g_set.fall; x.life += g_set.fallTime; Log("tank %d: water leaves the trough at (%.1f %.1f %.1f) and falls to %.1f", x.id, low.c.x, low.c.y, low.c.z, x.floor);
@@ -71,7 +74,7 @@ void LoadSettings() {
     std::map<std::string, float*> m = {
 #define S(x) {#x, &g_set.x}
         S(spacing), S(density), S(kernel), S(motionLimit), S(collDist), S(stiffness), S(viscosity), S(damping), S(staticRest), S(staticFric), S(dynRest), S(dynFric), S(push),
-        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray), S(real), S(spray), S(oldBall)
+        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray), S(rope), S(real), S(spray), S(oldBall), S(shadows), S(cannonView), S(cannonHatch), S(cannonMouse), S(cannonPush), S(cannonLife), S(cannonRest), S(cannonBounce), S(cannonSplash), S(plankSplash), S(plankHold), S(globe), S(cannonUp), S(cannonBack)
 #undef S
     };
     while (std::getline(f, line)) { size_t e = line.find('='); if (e == std::string::npos || line[0] == ';') continue; std::string k = line.substr(0, e); while (!k.empty() && k.back() == ' ') k.pop_back(); auto i = m.find(k); if (i != m.end()) *i->second = (float)atof(line.c_str() + e + 1); }
@@ -89,35 +92,62 @@ void NoteFile(const char* path) {
 
 // ---------------------------------------------------------------- game code (switchball.exe)
 static BYTE* g_exe; static bool g_exeOk;
-typedef unsigned (*FindPart)(void*, unsigned); typedef void (*CannonUpdate)(void*, void*, void*, void*); typedef bool (*InputIs)(unsigned, unsigned);
+typedef unsigned (*FindPart)(void*, unsigned); typedef bool (*CannonUpdate)(void*, unsigned, float); typedef bool (*InputIs)(unsigned, unsigned);
 typedef void* (*GetQueue)(); typedef void (*Post)(void*, unsigned, unsigned, void*, char);
 static FindPart o_find; static CannonUpdate o_update; static InputIs o_input;
-static unsigned g_hBarrel, g_hWaterBarrel; static thread_local void* t_cannon;
-struct WaterCannon { void* obj; bool held; unsigned seen; int state; }; static std::vector<WaterCannon> g_cannons; static std::mutex g_cannonLock;
+static unsigned g_hBarrel, g_hWaterBarrel, g_hStand, g_hWaterStand; static thread_local void* t_cannon;
+struct WaterCannon { void* obj; bool held, down; unsigned seen; int state; }; static std::vector<WaterCannon> g_cannons; static std::mutex g_cannonLock;
 static unsigned Crc(const char* s) { unsigned c = ~0u; for (; *s; s++) { c ^= (BYTE)*s; for (int i = 0; i < 8; i++) c = c >> 1 ^ (0xEDB88320 & (0u - (c & 1))); } return ~c; }
 static unsigned H_Find(void* self, unsigned hash) {
     unsigned r = o_find(self, hash);
+    if (r == 0x10003 && hash == g_hStand && (r = o_find(self, g_hWaterStand)) != 0x10003) Log("water cannon stand is part %u", r);      // the part that turns left and right; the barrel on it only tips up and down
     if (r != 0x10003 && hash == g_hBarrel) { std::lock_guard<std::mutex> l(g_cannonLock); g_cannons.erase(std::remove_if(g_cannons.begin(), g_cannons.end(), [&](const WaterCannon& c) { return c.obj == self; }), g_cannons.end()); }   // a normal cannon now lives at this address
     if (r == 0x10003 && hash == g_hBarrel && (r = o_find(self, g_hWaterBarrel)) != 0x10003) {
         std::lock_guard<std::mutex> l(g_cannonLock); bool have = false; for (auto& c : g_cannons) if (c.obj == self) { have = true; c.held = false; c.state = -1; }
-        if (!have) g_cannons.push_back({ self, false, 0, -1 });
+        if (!have) g_cannons.push_back({ self, false, false, 0, -1 });
         Log("water cannon object %p found, game id %d, barrel is part %u", self, *(int*)((BYTE*)self + 0x108), r);
     }
     return r;
 }
 static WaterCannon* CannonOf(void* o) { for (auto& c : g_cannons) if (c.obj == o) return &c; return nullptr; }
 static unsigned g_stepNo;
-static void H_Update(void* self, void* a, void* b, void* c) {
+static bool H_Update(void* self, unsigned a, float dt) {
     { std::lock_guard<std::mutex> l(g_cannonLock); WaterCannon* w = CannonOf(self); t_cannon = w ? self : nullptr;
       if (w) { w->seen = g_stepNo; int st = *(int*)((BYTE*)self + 0x1ac); if (st != w->state) { Log("water cannon %d state %d -> %d", *(int*)((BYTE*)self + 0x108), w->state, st); w->state = st; } if (st != 4) w->held = false; } }
-    o_update(self, a, b, c); t_cannon = nullptr;
+    bool r = o_update(self, a, dt); t_cannon = nullptr; return r;
 }
-// Replaces the cannon's two "fire pressed?" checks. A water cannon sprays while the button is down and keeps the ball.
+// HD looks along the barrel from 0.8 above and 1.5 behind it, so the globe hides the target. 2007 looked down from about 3.7 above and 4 behind
+// with a narrower lens; the distance here shows the cannon as large as it was. Only while a water cannon is manned.
+typedef void (*LookF)(void*, const float*, const float*); static LookF o_look;
+static void H_Look(void* cam, const float* eye, const float* at) {
+    if (!t_cannon || g_set.cannonView == 0) return o_look(cam, eye, at);
+    float d[3] = { at[0] - eye[0], at[1] - eye[1], at[2] - eye[2] }, flat = sqrtf(d[0] * d[0] + d[2] * d[2]); if (flat < 0.01f) return o_look(cam, eye, at);
+    float tilt = atan2f(d[1], flat) + atan2f(0.3f, 2.5f), c = cosf(tilt), s = sinf(tilt), hx = d[0] / flat, hz = d[2] / flat;      // the line from 0.8 up, 1.5 back to 0.5 up, 1 ahead
+    auto point = [&](float up, float ahead, float* o, const float* from, float sign) { float h = ahead * c - up * s, v = ahead * s + up * c; o[0] = from[0] + sign * h * hx; o[1] = from[1] + sign * v; o[2] = from[2] + sign * h * hz; };
+    float barrel[3], e[3], a[3]; point(0.8f, -1.5f, barrel, eye, -1); point(g_set.cannonUp, -g_set.cannonBack, e, barrel, 1); point(0.57f, 0, a, barrel, 1); o_look(cam, e, a);
+}
+// While a cannon is manned HD holds the ball 1.2 ahead of the barrel's middle, ready to be shot. A water cannon's water starts 0.65 ahead, so it
+// burst on the ball and never reached anything. In 2007 the ball stays in the open hatch behind; the place is read off footage (6Zg90sw3wAw).
+static const NxVec3 HATCH(0, -0.05f, 0.42f);      // in the barrel's own space, where +z is towards the player
+typedef bool (*PlaceF)(void*, const float*, float, float); static PlaceF o_place;
+static bool H_Place(void* body, const float* at, float a, float b) {
+    BYTE* inst = t_cannon && g_set.cannonHatch ? *(BYTE**)((BYTE*)t_cannon + 8) : nullptr; unsigned part = inst ? *(unsigned*)((BYTE*)t_cannon + 0x1ec) : 0;
+    if (!inst || part >= *(unsigned*)(inst + 0x60)) return o_place(body, at, a, b);
+    void* parts = *(void**)(inst + 8); float p[3] = { at[0], at[1], at[2] }; ((void (*)(void*, float*, const float*, unsigned))(*(void***)parts)[0x90 / 8])(parts, p, &HATCH.x, part); return o_place(body, p, a, b);      // the game's own local to world
+}
+// HD turns the barrel by 0.001 per count of the mouse and stops at 0.25, so a modern mouse crosses the whole range in a few millimetres.
+typedef bool (*AimF)(void*); static AimF o_aim;
+static bool H_Aim(void* self) {
+    float* turn = (float*)((BYTE*)self + 0x200); float was[2] = { turn[0], turn[1] }; bool r = o_aim(self);
+    if (t_cannon) for (int i = 0; i < 2; i++) turn[i] = was[i] + (turn[i] - was[i]) * g_set.cannonMouse; return r;
+}
+// Replaces the cannon's two "fire pressed?" checks, button or key first and mouse second. A water cannon sprays while either is down and keeps the ball.
+// The game calls a button 2 in the frame it goes down and 8 in every later frame until it is let go.
 static bool H_Fire(unsigned action, unsigned state) {
     if (!t_cannon) return o_input(action, state);
     std::lock_guard<std::mutex> l(g_cannonLock); WaterCannon* w = CannonOf(t_cannon); if (!w) return o_input(action, state);
-    if (o_input(action, 2) && !w->held) { w->held = true; Log("water cannon: spray on"); }
-    if (w->held && o_input(action, 8)) { w->held = false; Log("water cannon: spray off"); }
+    bool now = o_input(action, 2) || (w->held && o_input(action, 8)); if (action == 0x295) { w->down = now; return false; }
+    now |= w->down; if (now != w->held) { w->held = now; Log("water cannon: spray %s", now ? "on" : "off"); }
     return false;
 }
 static void SendGame(int id, bool on) {
@@ -177,24 +207,25 @@ bool PatchCall(BYTE* site, void* fn, BYTE*& cave) {
     int rel = (int)(cave - (site + 5)); DWORD o; VirtualProtect(site + 1, 4, PAGE_EXECUTE_READWRITE, &o); memcpy(site + 1, &rel, 4); VirtualProtect(site + 1, 4, o, &o);
     FlushInstructionCache(GetCurrentProcess(), site, 5); return true;
 }
-static void PatchGame() {
-    static bool done; if (done) return; done = true;
-    g_exe = (BYTE*)GetModuleHandleW(nullptr);
-    char me[MAX_PATH]; GetModuleFileNameA(nullptr, me, MAX_PATH); const char* b = strrchr(me, '\\'); if (!b || _stricmp(b + 1, "switchball.exe")) { Log("host is %s: game patches skipped", me); return; }
+static void PatchAll() {
     auto* nt = (IMAGE_NT_HEADERS*)(g_exe + ((IMAGE_DOS_HEADER*)g_exe)->e_lfanew); if (nt->OptionalHeader.SizeOfImage < 0x480000) { Log("unexpected switchball.exe size"); return; }
     auto callTo = [&](unsigned site, unsigned target) { return g_exe[site] == 0xE8 && g_exe + site + 5 + *(int*)(g_exe + site + 1) == g_exe + target; };
     void** vt = (void**)(g_exe + 0x35e1d0); static const BYTE post0[] = { 0 };
     bool ok = vt[3] == g_exe + 0x26a90 && vt[7] == g_exe + 0xd19d0 && callTo(0x27e3e, 0x263380) && callTo(0x27e51, 0x263380) && callTo(0x27e11, 0x25cb0); (void)post0;
     if (!ok) { Log("switchball.exe is a different version: water cannons and wheel switches are off"); return; }
-    g_hBarrel = Crc("CANNON_BARREL"); g_hWaterBarrel = Crc("WATERCANNON_BARREL");
+    g_hBarrel = Crc("CANNON_BARREL"); g_hWaterBarrel = Crc("WATERCANNON_BARREL"); g_hStand = Crc("CANNON_STAND"); g_hWaterStand = Crc("WATERCANNON_STAND");
     o_find = (FindPart)vt[7]; o_update = (CannonUpdate)vt[3]; o_input = (InputIs)(g_exe + 0x263380);
     BYTE* cave = nullptr; if (!PatchCall(g_exe + 0x27e3e, (void*)H_Fire, cave) || !PatchCall(g_exe + 0x27e51, (void*)H_Fire, cave)) { Log("no room for the cannon patch"); return; }
     BYTE* cave2 = cave + 16; o_hash = (HashF)(g_exe + 0x3ca50); if (!callTo(0x881b2, 0x3ca50) || !callTo(0x88150 - 5, 0x2c240) || !PatchCall(g_exe + 0x881b2, (void*)H_Hash, cave2)) Log("glass tank patch skipped");
     BYTE *cave3 = cave + 32, *cave4 = cave + 32; if (!callTo(0x7b81e, 0x3ca50) || !callTo(0x7c98d, 0x3ca50) || !PatchCall(g_exe + 0x7b81e, (void*)H_Kind, cave3) || !PatchCall(g_exe + 0x7c98d, (void*)H_Kind, cave4)) Log("object type patch skipped");
+    o_place = (PlaceF)(g_exe + 0xd4070); o_aim = (AimF)(g_exe + 0x28c30); BYTE* hold = nullptr;
+    if (!callTo(0x28783, 0xd4070) || !callTo(0x28998, 0x28c30) || !PatchCall(g_exe + 0x28783, (void*)H_Place, hold) || !PatchCall(g_exe + 0x28998, (void*)H_Aim, hold += 16)) Log("cannon hatch and mouse patch skipped");
+    void** look = (void**)(g_exe + 0x389e40 + 0xa8); static const BYTE lk[] = { 0xF2, 0x0F, 0x10, 0x02, 0xF2, 0x0F, 0x11, 0x81, 0x20, 0x01, 0, 0 };
+    if (*look == g_exe + 0x727e0 && !memcmp(*look, lk, 12)) o_look = (LookF)PatchSlot(look, (void*)H_Look); else Log("cannon view patch skipped");
     PatchSlot(vt + 7, (void*)H_Find); PatchSlot(vt + 3, (void*)H_Update); g_exeOk = true; Log("game patches in place");
     void** av = (void**)(g_exe + 0x3cbef8 + 0xb0); static const BYTE load[] = { 0x48, 0x8B, 0x05, 0x23, 0x72, 0x12, 0x00 };      // the frame function reads the settings pointer used above
     if (*av == g_exe + 0x3112c0 && !memcmp(g_exe + 0x3112de, load, 7)) { o_audio = (AudioF)*av; PatchSlot(av, (void*)H_Audio); HookMusic((void**)(g_exe + 0x3cbef8 + 0x108), g_exe + 0x3127c0); } else Log("sound patch skipped");
-    HookBonus(g_exe, cave + 48); HookCloth(g_exe, Room()); HookMenu(g_exe);
+    HookBonus(g_exe, cave + 48); HookCloth(g_exe, Room()); HookRope(g_exe, Room()); HookMenu(g_exe); HookShadow(g_exe, Room());
 }
 
 // ---------------------------------------------------------------- fluid
@@ -211,6 +242,12 @@ static NxMat34 Pose(const NxVec3& p, const NxVec3& dir, const NxVec3& up) {
     NxVec3 z = dir; z.normalize(); NxVec3 x = up.cross(z); x.normalize(); NxVec3 y = z.cross(x);
     NxMat34 m; m.M.setColumn(0, x); m.M.setColumn(1, y); m.M.setColumn(2, z); m.t = p; return m;
 }
+static void PatchGame() {
+    static bool done; if (done) return; done = true;
+    g_exe = (BYTE*)GetModuleHandleW(nullptr);
+    char me[MAX_PATH]; GetModuleFileNameA(nullptr, me, MAX_PATH); const char* b = strrchr(me, '\\'); if (!b || _stricmp(b + 1, "switchball.exe")) { Log("host is %s: game patches skipped", me); return; }
+    PatchAll();
+}
 static void StartFluid(Source& s) {
     if (s.fluid || s.failed) return;
     NxFluidDesc d; const Settings& q = g_set;
@@ -219,7 +256,7 @@ static void StartFluid(Source& s) {
     s.buf.assign(d.maxParticles, Drop()); s.ids.assign(d.maxParticles, 0); s.hit.assign(d.maxParticles, 0); s.normal.assign(d.maxParticles, NxVec3(0, 0, 0)); s.before.clear(); s.n = 0;
     d.restParticlesPerMeter = s.cannon ? q.spacing : q.tankSpacing; d.restDensity = q.density; d.kernelRadiusMultiplier = q.kernel; d.motionLimitMultiplier = s.cannon ? q.motionLimit : q.tankLimit; d.collisionDistanceMultiplier = q.collDist;
     d.packetSizeMultiplier = (NxU32)q.packet; d.stiffness = q.stiffness; d.viscosity = q.viscosity; d.damping = s.cannon ? q.damping : q.tankDamping;
-    d.restitutionForStaticShapes = q.staticRest; d.dynamicFrictionForStaticShapes = q.staticFric; d.restitutionForDynamicShapes = q.dynRest; d.dynamicFrictionForDynamicShapes = q.dynFric;
+    d.restitutionForStaticShapes = s.cannon ? q.cannonBounce : q.staticRest;      /* without any bounce a jet straight against a wall ends up in the line between wall and floor, where nobody sees it */ d.dynamicFrictionForStaticShapes = q.staticFric; d.restitutionForDynamicShapes = q.dynRest; d.dynamicFrictionForDynamicShapes = q.dynFric;
     d.simulationMethod = NX_F_SPH; d.collisionMethod = NX_F_STATIC | NX_F_DYNAMIC; d.collisionGroup = 10;
     d.flags = NX_FF_ENABLED;
     NxParticleData& w = d.particlesWriteData; w.numParticlesPtr = &s.n;
@@ -236,9 +273,10 @@ static void StartFluid(Source& s) {
 }
 static void StopFluid(Source& s) { if (s.fluid) { g_scene->releaseFluid(*s.fluid); s.fluid = nullptr; s.em = nullptr; s.n = 0; Log("fluid for %d removed", s.id); } }
 static void Drain(Source& s) {
-    if (!s.fluid || !s.n) return; static std::vector<NxU32> dead; dead.clear();
+    if (!s.fluid || !s.n) return; static std::vector<NxU32> dead; dead.clear(); unsigned tick = s.tick++;
     for (NxU32 i = 0; i < s.n; i++) {
-        const Drop& p = s.buf[i]; NxVec3 v(p.x, p.y, p.z); if (s.floor > -1e8f) { if (v.y < s.floor) { dead.push_back(s.ids[i]); continue; } if (v.x > s.zlo.x && v.x < s.zhi.x && v.z > s.zlo.z && v.z < s.zhi.z) continue; }
+        const Drop& p = s.buf[i]; NxVec3 v(p.x, p.y, p.z); if (s.cannon && p.vx * p.vx + p.vy * p.vy + p.vz * p.vz < g_set.cannonRest * g_set.cannonRest && (s.ids[i] * 2654435761u >> 16) % 60 == tick % 60) { dead.push_back(s.ids[i]); continue; }      // landed: seeps away in half a second on average, or a cannon floods its platform
+        if (s.floor > -1e8f) { if (v.y < s.floor) { dead.push_back(s.ids[i]); continue; } if (v.x > s.zlo.x && v.x < s.zhi.x && v.z > s.zlo.z && v.z < s.zhi.z) continue; }
         for (const Box& b : s.drains) if (v.x >= b.lo.x && v.y >= b.lo.y && v.z >= b.lo.z && v.x <= b.hi.x && v.y <= b.hi.y && v.z <= b.hi.z) {
             NxVec3 r = v - b.c; auto in = [&](const NxVec3& a) { return fabsf(r.dot(a)) <= a.dot(a); };
             if (in(b.r) && in(b.u) && in(b.f)) { dead.push_back(s.ids[i]); break; }
@@ -248,10 +286,46 @@ static void Drain(Source& s) {
     static std::vector<NxU32> fl; fl.assign(dead.size(), NX_FP_DELETE); NxParticleUpdateData u; u.numUpdates = (NxU32)dead.size(); u.bufferId = dead.data(); u.bufferIdByteStride = 4; u.bufferFlag = fl.data(); u.bufferFlagByteStride = 4;
     s.fluid->updateParticles(u);
 }
+// A jet against a wall or floor throws some of its drops back up as spray.
+static void Splash(Source& s) {
+    if (!s.fluid || !s.cannon || g_set.cannonSplash <= 0) return; static std::vector<NxU32> id; static std::vector<NxVec3> dv; id.clear(); dv.clear();
+    for (NxU32 i = 0; i < s.n; i++) {
+        if (!(s.hit[i] & NX_FP_COLLISION_WITH_STATIC)) continue; auto o = s.before.find(s.ids[i]); float len = s.normal[i].magnitude(); if (o == s.before.end() || len < 0.5f) continue;
+        NxVec3 n = s.normal[i] / len; float in = -o->second.dot(n); if (in < 2.5f) continue; unsigned h = (s.ids[i] * 2654435761u) ^ (s.tick * 40503u); h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 13; if (h % 100 >= 22) continue;
+        auto r = [&](int k) { return ((h >> k) & 255) / 127.5f - 1; }; NxVec3 v = n * (0.12f * in) + NxVec3(0, 0.22f * in * (1 + 0.6f * r(8)), 0) + NxVec3(r(16), 0, r(24)) * (0.14f * in); id.push_back(s.ids[i]); dv.push_back(v * g_set.cannonSplash);
+    }
+    if (id.empty()) return; NxParticleUpdateData u; u.forceMode = NX_VELOCITY_CHANGE; u.numUpdates = (NxU32)id.size(); u.bufferId = id.data(); u.bufferIdByteStride = 4; u.bufferForce = &dv[0].x; u.bufferForceByteStride = 12; s.fluid->updateParticles(u);
+}
+// Where Cave World 5's trough ends the water falls on three planks, 0.06 apart. A drop has no width for PhysX, so nearly the whole stream
+// went down one of those gaps. Here it lands as if it had: the fall turns into spread and some spray, and then it finds its own way through.
+static void Land(Source& s) {
+    if (!s.fluid || s.cannon || !s.n || s.floor < -1e8f || g_set.plankSplash <= 0) return;
+    if (!s.landAsk) {
+        s.landAsk = 1; s.land.setEmpty(); int planks = 0; const float top = s.floor + g_set.fall + 0.25f; NxU32 n = g_scene->getNbActors(); NxActor** a = g_scene->getActors();
+        for (NxU32 k = 0; k < n; k++) {
+            if (a[k]->getNbShapes() != 1 || a[k]->getShapes()[0]->getGroup() != 12) continue; NxBounds3 b; a[k]->getShapes()[0]->getWorldBounds(b);
+            if (b.max.y - b.min.y > 0.2f || b.min.y < top - 0.15f || b.max.y > top + 0.25f || b.min.x > s.zhi.x || b.max.x < s.zlo.x || b.min.z > s.zhi.z || b.max.z < s.zlo.z) continue; s.land.combine(b); s.wood.push_back(b); planks++;
+        }
+        if (planks) Log("tank %d: water lands on %d planks, (%.2f %.2f) to (%.2f %.2f) at %.2f", s.id, planks, s.land.min.x, s.land.min.z, s.land.max.x, s.land.max.z, s.land.max.y);
+    }
+    if (s.land.isEmpty()) return; static std::vector<NxU32> id; static std::vector<NxVec3> dv; id.clear(); dv.clear(); const NxBounds3& L = s.land;
+    for (NxU32 i = 0; i < s.n; i++) {
+        const Drop& p = s.buf[i]; if (p.y > L.max.y + 0.06f || p.y < L.max.y - 0.03f || p.x < L.min.x || p.x > L.max.x || p.z < L.min.z || p.z > L.max.z) continue;
+        if (p.vy > -1.2f) {     // already landed: over a gap this narrow some of the water holds together and runs on to the next plank
+            if (p.vy > 0.05f || p.y > L.max.y + 0.02f || p.vx * p.vx + p.vz * p.vz < 0.09f || ((s.ids[i] * 2246822519u >> 12) & 1023) >= g_set.plankHold * 1024) continue; bool on = false; for (const NxBounds3& b : s.wood) on |= p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z;
+            if (!on) { dv.push_back(NxVec3(0, 0.12f - p.vy, 0)); id.push_back(s.ids[i]); } continue;
+        }
+        unsigned h = (s.ids[i] * 2654435761u) ^ (s.tick * 40503u); h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 13; auto r = [&](int k) { return ((h >> k) & 255) / 255.0f; };
+        float in = -p.vy, len = sqrtf(p.vx * p.vx + p.vz * p.vz); NxVec3 on = len > 0.05f ? NxVec3(p.vx / len, 0, p.vz / len) : NxVec3(1, 0, 0), side(-on.z, 0, on.x);
+        const float k = g_set.plankSplash; float up = r(0) < 0.35f ? k * (0.15f + 0.35f * r(8)) : 0.03f;      // three in ten jump, the rest run along the wood
+        dv.push_back(NxVec3(0, in * (1 + up), 0) + side * (k * in * 0.45f * (2 * r(16) - 1)) + on * (k * in * 0.3f * (r(24) - 0.35f))); id.push_back(s.ids[i]);
+    }
+    if (id.empty()) return; NxParticleUpdateData u; u.forceMode = NX_VELOCITY_CHANGE; u.numUpdates = (NxU32)id.size(); u.bufferId = id.data(); u.bufferIdByteStride = 4; u.bufferForce = &dv[0].x; u.bufferForceByteStride = 12; s.fluid->updateParticles(u);
+}
 // Software fluids in 2.8.4 never push bodies back, whatever the response setting. So hand over what each drop lost.
 static int g_hits, g_pushed;
 static void Push(Source& s) {
-    if (!s.fluid) return; const float r = g_set.spacing / g_set.tankSpacing, push = g_set.push * (s.cannon ? 1 : r * r * r); /* tank drops are larger, so each carries more */ static std::vector<NxU32> wet; wet.clear(); static std::map<NxU32, NxVec3> now; now.clear();
+    if (!s.fluid) return; const float r = g_set.spacing / g_set.tankSpacing, push = g_set.push * (s.cannon ? g_set.cannonPush : r * r * r); /* tank drops are larger, so each carries more */ static std::vector<NxU32> wet; wet.clear(); static std::map<NxU32, NxVec3> now; now.clear();
     for (NxU32 i = 0; i < s.n; i++) { now[s.ids[i]] = NxVec3(s.buf[i].vx, s.buf[i].vy, s.buf[i].vz); if (s.hit[i] & NX_FP_COLLISION_WITH_DYNAMIC) wet.push_back(i); }
     if (!wet.empty() && g_set.push > 0) {
         NxU32 n = g_scene->getNbActors(); NxActor** a = g_scene->getActors(); NxBounds3 all; all.setEmpty(); g_hits += (int)wet.size();
@@ -301,6 +375,13 @@ static void Weld(Source& s) {
     for (int i = 0; i < 2; i++) { NxMat34 inv; PoseOf(j.actor[i]).getInverse(inv); j.localAnchor[i] = inv * at; j.localAxis[i] = inv.M * NxVec3(0, 1, 0); j.localNormal[i] = inv.M * NxVec3(1, 0, 0); }
     s.weld = g_scene->createJoint(j); Log("cannon %d glass tank joint %s", s.id, s.weld ? "made" : "REFUSED");
 }
+// The held ball must not shove the cannon it sits in. HD lets balls touch barrel and lid, which is right again as soon as it leaves.
+static void Hold(Source& s, bool manned) {
+    if (manned == (s.held != nullptr) || !s.barrel) return; NxU32 n = g_scene->getNbActors(); NxActor** a = g_scene->getActors();
+    if (manned) { NxVec3 p = s.barrel->getGlobalPose() * HATCH; for (NxU32 i = 0; i < n && !s.held; i++) if (a[i]->isDynamic() && a[i]->readBodyFlag(NX_BF_KINEMATIC) && a[i]->getNbShapes() && a[i]->getShapes()[0]->getGroup() == 7 && Near(a[i]->getGlobalPosition(), p, 0.3f)) s.held = a[i]; if (!s.held) return; }
+    int k = 0; for (NxU32 i = 0; i < n; i++) { if (a[i] == s.held || !a[i]->getNbShapes() || !Near(a[i]->getGlobalPosition(), s.pos, 2)) continue; NxCollisionGroup g = a[i]->getShapes()[0]->getGroup(); if (g == 2 || g == 3 || g == 17 || g == 18) { g_scene->setActorPairFlags(*s.held, *a[i], manned ? NX_IGNORE_PAIR : 0); k++; } }
+    Log("cannon %d %s the ball, %d parts", s.id, manned ? "holds" : "lets go of", k); if (!manned) s.held = nullptr;
+}
 static void FindBodies(Level& L) {
     bool need = false; for (auto& s : L.src) need |= !s.body || (s.cannon ? !s.barrel || !s.glass : !s.tap);
     for (auto& w : L.wheels) { need |= !w.a; for (auto& g : w.gears) need |= !g.a; }
@@ -339,6 +420,7 @@ static void Forget(NxActor* x) {                  // the game is about to releas
         if (s.glass == x || s.barrel == x) joint(s.weld);
         if (s.glass == x) s.glass = nullptr;
         if (s.barrel == x) { s.barrel = nullptr; if (s.cannon) StopFluid(s); }
+        if (s.held == x) s.held = nullptr;
         if (s.body == x) s.body = nullptr;
     }
     for (auto& w : g_level->wheels) { if (w.a == x) { w.a = nullptr; w.angle = w.speed = 0; w.tell = 60; } for (auto& g : w.gears) if (g.a == x) g.a = nullptr; }
@@ -359,7 +441,7 @@ static void EndLevel() {
     if (!g_level) return; Contacts(false); SoundEnd();
     for (auto& s : g_level->src) { if (s.slider) g_scene->releaseJoint(*s.slider); if (s.weld) g_scene->releaseJoint(*s.weld); StopFluid(s); }
     Frictions(*g_level, true); Log("level %s ended", g_level->name.c_str()); delete g_level; g_level = nullptr;
-    { std::lock_guard<std::mutex> l(g_dropLock); g_drops.clear(); g_worldName.clear(); }
+    { std::lock_guard<std::mutex> l(g_dropLock); g_drops.clear(); g_globes.clear(); g_worldName.clear(); }
 }
 static void TurnBody(NxActor* a, const NxMat34& rest, const NxVec3& axis, float angle, const NxVec3& centre) {
     NxQuat q; q.fromAngleAxis(angle * 57.29578f, axis); NxMat33 r(q); NxMat34 m; m.M.multiply(r, rest.M); m.t = centre + r * (rest.t - centre); a->moveGlobalPose(m);
@@ -409,10 +491,11 @@ static void Step(float dt) {                      // right before the game's own
     if (L.steps == 120) for (auto& s : L.src) if (!s.cannon) { if (!s.body) Nearby("tank", s.id, s.pos, 1.5f); if (!s.tap) Nearby("tap", s.id, s.tapPos, 1.2f); } else if (!s.barrel) Nearby("cannon barrel", s.id, s.barrelPos, 1.2f);
     if (L.steps == 120) for (auto& w : L.wheels) { if (!w.a) Nearby("wheel", w.id, w.pos, 1.5f); for (auto& g : w.gears) if (!g.a) Nearby("gear of", w.id, g.pos, 0.6f); }
     for (auto& s : L.src) {
-        if (!s.fluid) continue; Drain(s); Push(s); bool flow = false;
+        if (!s.fluid) continue; Drain(s); Splash(s); Land(s); Push(s); bool flow = false;
         if (s.cannon) {
             flow = s.locked || (g_set.forceCannon && L.steps > 60);
             if (!flow) { std::lock_guard<std::mutex> l(g_cannonLock); for (auto& c : g_cannons) if (c.held && c.seen + 10 > g_stepNo && *(int*)((BYTE*)c.obj + 0x108) == s.id) flow = true; }
+            bool manned = false; { std::lock_guard<std::mutex> l(g_cannonLock); for (auto& c : g_cannons) if (c.state == 4 && c.seen + 10 > g_stepNo && *(int*)((BYTE*)c.obj + 0x108) == s.id) manned = true; } Hold(s, manned);
             if (s.barrel) { NxMat34 m; m.multiply(s.barrel->getGlobalPose(), s.eLocal); s.em->setGlobalPose(m); }
         } else { if (s.tap) { float v = s.tap->getLinearVelocity().dot(s.right); if (fabsf(v) > 1e-4f) s.tap->addForce(s.right * (-v * g_set.tapDamping)); }
             flow = s.tap ? (s.tap->getGlobalPosition() - s.tapPos).dot(s.right) > 0.27f : HandTap(s); }
@@ -422,7 +505,7 @@ static void Step(float dt) {                      // right before the game's own
     if (L.steps % 600 == 0) for (auto& s : L.src) Log("  %d: %u drops%s", s.id, s.n, s.flowing ? "" : " (closed)"); if (L.steps % 600 == 0) { Log("  %d drops hit moving objects, %d pushes", g_hits, g_pushed); g_hits = g_pushed = 0; }
 }
 static void Publish() {
-    if (!g_level) return; std::lock_guard<std::mutex> l(g_dropLock); QueryPerformanceCounter(&g_dropTime); g_drops.clear(); for (auto& s : g_level->src) { size_t at = g_drops.size(); g_drops.insert(g_drops.end(), s.buf.begin(), s.buf.begin() + std::min((size_t)s.n, s.buf.size())); for (size_t k = 0; at < g_drops.size(); at++, k++) g_drops[at].density = (s.cannon ? 1.f : 0.f) + 2.f * (s.ids[k] & 4095); }      // the drawing needs to know where a drop came from, and a number that stays with it
+    if (!g_level) return; std::lock_guard<std::mutex> l(g_dropLock); QueryPerformanceCounter(&g_dropTime); g_drops.clear(); g_globes.clear(); if (g_set.globe) g_globes = g_level->tubes; for (auto& s : g_level->src) { if (!s.cannon && g_set.globe) { NxVec3 f = s.right.cross(s.up); Globe b = { { s.right.x, s.right.y, s.right.z, s.up.x, s.up.y, s.up.z, f.x, f.y, f.z, s.pos.x, s.pos.y, s.pos.z }, 1 }; g_globes.push_back(b); } if (s.cannon && s.glass && g_set.globe) { Globe b = {}; NxMat34 m = s.glass->getGlobalPose(); for (int i = 0; i < 3; i++) { NxVec3 a = m.M.getColumn(i); a.get(b.m + 3 * i); } m.t.get(b.m + 9); g_globes.push_back(b); } size_t at = g_drops.size(); g_drops.insert(g_drops.end(), s.buf.begin(), s.buf.begin() + std::min((size_t)s.n, s.buf.size())); for (size_t k = 0; at < g_drops.size(); at++, k++) g_drops[at].density = (s.cannon ? 1.f : 0.f) + 2.f * (s.ids[k] & 4095); }      // the drawing needs to know where a drop came from, and a number that stays with it
 }
 
 // ---------------------------------------------------------------- SDK hooks (byte offsets checked against the EXE)
@@ -474,7 +557,15 @@ extern "C" __declspec(dllexport) int Water_TestDrops(float* out, int max) { std:
 // For test/harness: all taps shut and no drops left.
 extern "C" __declspec(dllexport) void Water_TestDry(int on) { if (g_level && on) for (auto& s : g_level->src) { s.handOpen = s.open = s.locked = false; StopFluid(s); } }
 // For test/rtest: put drops in place and get the wrapped device creation without a game.
+extern "C" __declspec(dllexport) int Water_TestBowls(float* m, int room) { std::lock_guard<std::mutex> l(g_dropLock); int n = std::min((int)g_globes.size(), room); memcpy(m, g_globes.data(), n * sizeof(Globe)); return n; }
+extern "C" __declspec(dllexport) void Water_TestBowl(const float* m, int n) { std::lock_guard<std::mutex> l(g_dropLock); g_globes.assign((const Globe*)m, (const Globe*)m + (g_set.globe ? n : 0)); }
 extern "C" __declspec(dllexport) void Water_TestSet(const float* d, int n, const char* world) { std::lock_guard<std::mutex> l(g_dropLock); g_drops.assign((const Drop*)d, (const Drop*)d + n); g_worldName = world; LoadSettings(); QueryPerformanceCounter(&g_dropTime); }
 extern "C" __declspec(dllexport) void Water_TestMark(int on) { g_oldBall = on != 0; }
 // For test/bonustest: the bonus level patches on a mapped but not running switchball.exe.
-extern "C" __declspec(dllexport) void Water_TestHook(BYTE* exe) { g_exe = exe; HookMusic((void**)(exe + 0x3cbef8 + 0x108), exe + 0x3127c0); HookBonus(exe, Room()); HookCloth(exe, Room()); HookMenu(exe); }
+extern "C" __declspec(dllexport) void Water_TestHook(BYTE* exe) { g_exe = exe; HookMusic((void**)(exe + 0x3cbef8 + 0x108), exe + 0x3127c0); HookBonus(exe, Room()); HookCloth(exe, Room()); HookRope(exe, Room()); HookMenu(exe); HookShadow(exe, Room()); }
+extern "C" __declspec(dllexport) void Water_TestGame(BYTE* exe) { g_exe = exe; PatchAll(); }      // every patch, on a mapped copy
+extern "C" __declspec(dllexport) void Water_TestMan(void* cannon, int state, int fire) { std::lock_guard<std::mutex> l(g_cannonLock); WaterCannon* w = CannonOf(cannon); if (!w) { g_cannons.push_back({ cannon, false, false, 0, -1 }); w = &g_cannons.back(); } w->seen = g_stepNo; w->state = state; w->held = fire != 0; }      // stands in for the game's own cannon object
+extern "C" __declspec(dllexport) void Water_TestView(float on) { g_set.cannonView = on; }
+extern "C" __declspec(dllexport) int Water_TestHeld(void* cannon) { WaterCannon* w = CannonOf(cannon); return w ? w->held : -1; }
+extern "C" __declspec(dllexport) void Water_TestRope(float on) { g_set.rope = on; }
+extern "C" __declspec(dllexport) void Water_TestShadows(float mode) { g_set.shadows = mode; }

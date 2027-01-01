@@ -1,4 +1,4 @@
-SWITCHBALL PHYSX MOD 0.9.2
+SWITCHBALL PHYSX MOD 0.9.3
 The PhysX card levels of Switchball (2007) in Switchball HD
 
 YOU NEED
@@ -25,6 +25,8 @@ PLAY
   a realistic look and the look of 2007. "Ball Physics" switches between
   HD's ball and the one of 2007, which is a little heavier and grips better.
   Best times made with the 2007 ball are not sent to the online tables.
+
+  Water cannon: aim with the mouse and hold the action button to fire.
 
   "Open all worlds" unlocks all 30 single player levels. "Close them again"
   undoes that. Both work the next time you choose Single Player.

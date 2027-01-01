@@ -1,0 +1,5 @@
+#!/bin/bash
+# test/rope_test.sh : the rope drawing on the real switchball.exe (mapped, never run) with ropes in HD's PhysX: the lengths and rod counts found in the levels, held, loaded, thrown about and spun
+cd "$(dirname "$0")/.."; d=test/out/t_rope; rm -rf $d; mkdir -p $d/physx_water; cp test/out/*.dll $d/; cp dll/out/PhysXLoader64.dll dll/out/ropetest.exe $d/; r=0; A=("0.88 8 bridge" "1.2 8 hang" "3.63 8 bridge" "3.63 8 hang" "2.4 8 whip" "2.4 8 spin" "0.3 2 hang" "0.2 1 hang" "14 8 whip" "40 40 bridge" "3 8 slack" "1.2 8 slack")
+for i in "${!A[@]}"; do ( cd $d; timeout 100 ./ropetest.exe "P:/SteamLibrary/steamapps/common/Switchball/switchball.exe" ${A[$i]} $i.bin > $i.txt 2>&1; echo "exit $?" >> $i.txt ) & [ $((i%5)) = 4 ] && wait; done; wait
+for i in "${!A[@]}"; do echo "-- ${A[$i]}: $(grep -c '^ok' $d/$i.txt) ok"; grep -vE '^ok|^exit 0' $d/$i.txt; grep -q "^exit 0" $d/$i.txt || r=1; done; grep -i rope $d/physx_water/log.txt | cut -c13- | sort | uniq -c | head -20; echo "rope test exit $r"; exit $r

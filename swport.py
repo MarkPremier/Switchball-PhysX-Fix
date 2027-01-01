@@ -66,6 +66,12 @@ def recannon(m):
     o.append(f'        <object type="WATERCANNON_TANK" id="{kid["TANK"].get("id")}" right_x="0" right_y="0" right_z="-1" up_x="0" up_y="1" up_z="0" forward_x="1" forward_y="0" forward_z="0" pos_x="0" pos_y="1.47" pos_z="0.08" />')
     return "\n".join(o) + "\n    </object>\n"
 
+TUBES = {"PIPE_GLASS": 2, "PIPE_GLASS_START": 3, "PIPE_GLASS_BEND_SHORT": 4}
+def beside(m):
+    """Glass tubes stand 0.005 aside: the regular Cloud 5 has 20 of them in the very same places, and the DLL must tell them apart (bulb.cpp)."""
+    return f'{m[1]}{float(m[2]) + 0.005:.6g}"'
+TUBE = re.compile(r'(<object type="PIPE_GLASS(?:_START|_BEND_SHORT)?" [^>]*? pos_x=")([^"]*)"')
+
 def water(name, old):
     """Everything the water DLL needs, as plain lines in level units."""
     root = ET.fromstring(old); objs = root.findall("object"); by = {o.get("id"): o for o in objs}
@@ -83,6 +89,8 @@ def water(name, old):
             if x.get("type") == "FLUID_DRAIN" and par(x)["attached_to_id"] in (eid, own.get("id")):
                 nd += 1; L.append("drain " + " ".join(f3([c * (0.125 if k != "pos" else 1) for c in vec(x, k)]) for k in ("pos", "right", "up", "forward")))
     assert nd == sum(o.get("type") == "FLUID_DRAIN" for o in objs)
+    for o in objs:
+        if o.get("type") in TUBES: p = vec(o, "pos"); p[0] += 0.005; L.append(f"tube {TUBES[o.get('type')]} {f3(p)} {f3(vec(o, 'right'))} {f3(vec(o, 'up'))}")
     gears = [o for o in objs if o.get("type") == "WATERWHEEL_GEARWHEEL"]
     for s in (o for o in objs if o.get("type") == "WATERWHEEL_STAND"):
         p = par(s); k = {c.get("type"): c for c in s.findall("object")}; ax = vec(s, "forward")
@@ -123,7 +131,7 @@ def convert(name):
         else: k[0] += 1; n = k[0]
         return re.sub(r'([ \t]*)(<param name="powerball_can_spawn")', lambda q: f'{q[1]}<param name="order_number" value="{n}" data_type="int" />\n{q[1]}{q[2]}', b)
     t = re.sub(r'<object type="PLAYER_SPAWNPOINT".*?</object>', spawn, t, flags=re.S)
-    t = re.sub(r'    <object type="WATERCANNON_BARREL".*?\n    </object>\n', recannon, t, flags=re.S)
+    t = re.sub(r'    <object type="WATERCANNON_BARREL".*?\n    </object>\n', recannon, t, flags=re.S); t = TUBE.sub(beside, t)
     exits = 'name="first_waypoint_id" value="2818"' in t and 'id="2818"' not in t
     if exits: t = t.replace("</level>", EXIT + "</level>")
     a, b = ET.fromstring(old), ET.fromstring(t)
@@ -131,7 +139,7 @@ def convert(name):
     ids = [o.get("id") for o in b.findall("object")]
     print(f"{name}: {len(ids)} objects kept, {nf} fluid objects removed, duplicate ids: {len(ids) - len(set(ids))}")
     BUILD.mkdir(exist_ok=True); out = BUILD / (name + ".vnl"); out.write_bytes(t.replace("\n", "\r\n").encode("latin1"))
-    side = water(name, old); (BUILD / (name + ".water.txt")).write_text(side); print("   ", ", ".join(f"{sum(l.startswith(k + ' ') for l in side.splitlines())} {k}" for k in ("tank", "cannon", "emitter", "drain", "wheel", "gear", "friction")))
+    side = water(name, old); (BUILD / (name + ".water.txt")).write_text(side); print("   ", ", ".join(f"{sum(l.startswith(k + ' ') for l in side.splitlines())} {k}" for k in ("tank", "cannon", "emitter", "drain", "wheel", "gear", "tube", "friction")))
     for x in TEX:
         f = SRC / f"packed/resource/common/graphic/texture/{x}.dds"; r = unpack(f.read_bytes())
         assert r[:4] == b"DDS "; (BUILD / (x + ".dds")).write_bytes(r)
