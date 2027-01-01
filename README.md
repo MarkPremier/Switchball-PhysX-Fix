@@ -4,7 +4,7 @@ Brings the AGEIA PhysX card content of *Switchball* (2007) to **Switchball HD** 
 
 The 2007 game had four levels with flowing water that only players with a PhysX card ever saw. Switchball HD left them out. This mod converts those levels from your own 2007 copy, runs the water in HD and adds each level as a **PhysX** tile at the end of its world's menu.
 
-> **This is an early version (0.9).** The water, the tank and its lever in Cave World 5, the water cannons in Ice World 6 and Cave World 5 and the Metalball tearing cloth have been played in the running game. Much of the rest has mostly been checked in test programs so far: the water wheels, the glass tubes, the 2007 ball, and the latest changes of 0.9.3 (the final shape and bending of the blue glass, the smooth ropes, the cannon's splash and the water on the planks in Cave World 5). Please [report](https://github.com/MarkPremier/Switchball-PhysX-Fix/issues) what you find.
+> **This is an early version (0.9).** The water, the tank and its lever in Cave World 5, the water cannons in Ice World 6 and Cave World 5, with the way their water rebounds and stays, and the Metalball tearing cloth have been played in the running game. Much of the rest has mostly been checked in test programs so far: the water wheels, the glass tubes, the 2007 ball, and some changes of 0.9.3 (the final shape and bending of the blue glass, the smooth ropes and the water on the planks in Cave World 5). Please [report](https://github.com/MarkPremier/Switchball-PhysX-Fix/issues) what you find.
 
 ## What it adds
 
@@ -78,10 +78,13 @@ More, optional. Make a text file `physx_water\settings.ini` in the game folder w
 | `cannonView` | 1 | camera while you man a water cannon. 1: from above and behind, as in 2007, 0: HD's, low behind the barrel |
 | `globe` | 2 | the blue glass in the PhysX levels: the water cannon's bowl, the dome on every water tank and the glass tubes. All of it fades into the distance like the rest of the level. 1: blue and bending what is behind it, as in 2007, with a smooth round outline, 2: the same with the 2007 models' own slightly angular outline, 0: HD's clear glass with its pale outline. Read when the game starts |
 | `cannonMouse` | 0.3 | how far a water cannon turns with the mouse. 1: as far as HD's normal cannon |
-| `cannonLife` | 4 | seconds a drop from a cannon lasts; enough to fall out of sight |
-| `cannonRest` | 1.5 | cannon water slower than this has landed and seeps away within half a second. 0: it stays, which slows Cave World 5 down |
+| `cannonLife` | 10 | the longest a drop from a cannon can last, in seconds |
+| `cannonRest` | 1.5 | cannon water slower than this has landed and starts to seep away. 0: it stays, which slows Cave World 5 down |
+| `cannonSeep` | 6 | how long, in seconds, landed cannon water takes to seep away. It gets shorter by itself while someone sprays without a pause |
+| `cannonFric` | 0.005 | how much the ground brakes cannon water. Lower: it slides off the platform before it can seep away |
 | `cannonBounce` | 0.25 | how much the cannon's water bounces off walls and floors. 0: a jet straight against a wall slips away along its foot and seems to vanish |
 | `cannonSplash` | 1.4 | spray thrown up where the jet hits a wall or floor. 0: none |
+| `cannonWall` | 1 | PhysX sometimes lets cannon water straight through a wall or floor. 1: the mod notices, stops it there and says so in the log. 0: off |
 | `plankSplash` | 1.6 | how far the water spreads on the planks at the end of the Cave World 5 trough. 0: it falls straight through the gaps |
 | `plankHold` | 0.45 | share of that water that runs across the gaps between the planks instead of dripping through |
 | `cannonPush` | 0.7 | how hard the cannon's jet pushes crates |
@@ -106,7 +109,7 @@ More are in `dll/common.h`.
 - **Drawing** (`dll/render.cpp`, `dll/water.hlsl`): the drops are drawn into the game's Direct3D 12 frame as one smooth surface.
 - **Bonus levels** (`dll/bonus.cpp`): the new tiles start a level under HD's own number for custom levels, so nothing is recorded.
 - **Settings page and ball** (`dll/menu.cpp`, `dll/ball.h`): two more rows of the kind the page already has. The 2007 values are given to the live ball, and HD's own are put back exactly.
-- **Water cannons** (`dll/water.cpp`): HD looks up the cannon's stand under the normal cannon's name, does not find it and leaves out the hinge that turns it left and right; here it finds it. Fire is held, not tapped. HD also holds the ball right in front of the nozzle, which breaks the jet into a wide spray; here the ball sits in the hatch and the jet stays narrow.
+- **Water cannons** (`dll/water.cpp`): HD looks up the cannon's stand under the normal cannon's name, does not find it and leaves out the hinge that turns it left and right; here it finds it. Fire is held, not tapped. HD also holds the ball right in front of the nozzle, which breaks the jet into a wide spray; here the ball sits in the hatch and the jet stays narrow. In the game PhysX sometimes stops colliding cannon water with the level in one block of space, and the water then falls through walls and floors there. The mod notices drops that pass through something solid and stops them itself in that block.
 - **The cannon's bowl** (`dll/bulb.cpp`, `dll/water.hlsl`): HD compiles its shaders from text at start. Its two glass shaders are made to skip the bowls of the PhysX levels' water cannons, and the mod draws those itself: one skin that bends and tints the picture behind it. The bowl, the domes on the water tanks and the glass tubes of Cloud 5 and Ice 6 all use the 2007 shaders' own formula and numbers (`glass.fx`, `distort.fx`). 2007 worked out the view direction as if every glass stood at the level's origin, which gives the bowl its look: most of it shows what is well beside the cannon, and the picture turns over towards the rim. Only the glass and sun colours are measured from recordings, as the files do not hold them. The tubes stand 0.005 aside in the PhysX levels, because the regular Cloud 5 has 20 tubes in the same places and those must keep HD's glass. All of it, like the water, are faded with HD's own fog formula and sky picture. All other glass stays as HD has it.
 - **Ropes** (`dll/rope.cpp`): HD draws a rope as up to eight straight rods, so it has corners and its twist breaks at every joint. Here each rope is one round tube that bends through the same parts. Only the picture changes, not how ropes move.
 - **Shadows** (`dll/shadow.cpp`): HD's shadow camera starts only 20 units from the ball, so in wide levels whole shadows appear and vanish as you move. Here it starts 100 units away, in every level.

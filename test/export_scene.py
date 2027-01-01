@@ -24,7 +24,7 @@ def main(name):
             if t == "WATERCANNON_TANK": moving = True                # as after the actor.vna change
             grp = (13 if moving else 12) if fc else int(s["collision_group_id"])
             a = M.get(mat) or M.get(mat + "_STATIC") or M["WOOD_GENERAL"]
-            i = meshes.setdefault(t, len(meshes)); kind = {"COLLISION_BOX": 1, "COLLISION_SPHERE": 2}.get(s["collision_object"], 0)
+            i = meshes.setdefault(t, len(meshes)); kind = {"COLLISION_BOX": 1, "COLLISION_SPHERE": 2, "COLLISION_CONVEX": 3}.get(s["collision_object"], 0)
             inst.append(struct.pack("<iiiifff12f", i, kind, grp, moving, float(a["density"]), float(a["static_friction"]), float(a["dynamic_friction"]), *r, *u, *f, *p))
         for c in o.findall("object"):
             w = ET.Element("object", dict(type=t)); 

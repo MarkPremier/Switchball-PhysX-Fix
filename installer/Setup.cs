@@ -116,7 +116,7 @@ static class Convert07 {
 
 // ---------------------------------------------------------------- install, remove
 class Mod {
-    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.3";
+    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.4";
     const string TestedExe = "41ecfee8cc01abe478d58af17ef562d38ef8b8636322a3e8091a216e93a422b2";
     static readonly string[] Levels = { "caveworld5", "cloudworld5", "iceworld6", "lavaworld4" }, Worlds = { "cave", "cloud", "ice", "lava" }, LevelHash = {
         "51464cb57c083d2dcfa0d65d6a6f30018162dd5b59fb00235c6426540c424f07", "15d5e308ae7f43d5c654f27187fe7f7996a6480702126f1a71bdcb7ca09b533c", "0317746f2f35f3c067d7e1a999dbca74360f6de176eac697328f662c8e35e357", "459771459e554b35a3567a6d12661a0f4fa3f22aa9abbfe3f6fc39d3fdbf1ab4" };

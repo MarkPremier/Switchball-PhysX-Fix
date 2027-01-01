@@ -1,0 +1,4 @@
+#!/bin/bash
+# test/fans.sh <tag> "<strength tries speed steps-per-tick>" [fps] : a small crate pushed onto Cave World 5's lifting fan, again and again; says where it ends up
+cd "$(dirname "$0")/.."; d=test/out/t_fan_$1; rm -rf $d; mkdir -p $d/physx_water; for f in test/out/*.dll test/out/caveworld5.scene dll/out/harness.exe; do ln -f $f $d/ 2>/dev/null || cp $f $d/; done; rm -f $d/PhysXLoader64.dll; cp dll/out/PhysXLoader64.dll $d/; cp build/caveworld5.water.txt $d/physx_water/caveworld5.txt; echo x > $d/caveworld5.vnl; echo x > $d/menu.vnl
+set -- $1 "$2" ${3:-120}; n=$(echo $2 | cut -d' ' -f2); ( cd $d; EVERY=999999 FPS=$3 FANS="$2" timeout 300 ./harness.exe caveworld5 $((n*9/2+3)) 0 > run.txt 2>&1; echo "exit $?" >> run.txt ); echo "$1 [$2] $3 steps/s: $(grep -h 'FANS:\|missing' $d/run.txt) $(tail -1 $d/run.txt)"

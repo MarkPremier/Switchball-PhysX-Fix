@@ -1,3 +1,5 @@
+#include <unordered_map>
+#include <array>
 // PhysXLoader64.dll stand-in for Switchball HD: passes everything on to the real loader and adds the 2007 water.
 #include "common.h"
 #include "NxPhysics.h"
@@ -30,12 +32,12 @@ struct Source {                                   // a tank or a water cannon wi
     NxVec3 pos, tapPos, right, up, fwd, barrelPos, glassPos, ePos, eDir, eUp; float life = 10, floor = -1e9f; unsigned tick = 0; NxVec3 zlo, zhi; std::vector<Box> drains;
     NxActor *body = nullptr, *tap = nullptr, *barrel = nullptr, *glass = nullptr; NxJoint *slider = nullptr, *weld = nullptr; NxActor* held = nullptr;      // held: the player's ball in a manned cannon
     NxFluid* fluid = nullptr; NxFluidEmitter* em = nullptr; NxMat34 eLocal; bool flowing = false, failed = false;
-    std::vector<Drop> buf; std::vector<NxU32> ids, hit; std::vector<NxVec3> normal; std::map<NxU32, NxVec3> before; NxU32 n = 0; bool here = false, handOpen = false; NxBounds3 land; std::vector<NxBounds3> wood; int landAsk = 0;      /* land: planks that the water falls on */
+    std::vector<Drop> buf; std::vector<NxU32> ids, hit; std::vector<NxVec3> normal; std::map<NxU32, NxVec3> before; NxU32 n = 0; bool here = false, handOpen = false; NxBounds3 land; std::vector<NxBounds3> wood; int landAsk = 0; int saved = 0, leak6 = 0; std::unordered_map<NxU32, NxVec3> was; std::unordered_map<unsigned long long, float> floors; /* height of flat ground per 5 cm cube, 1e9: ask PhysX */ std::map<std::array<int, 3>, int> cells; /* was: where each drop was a step ago; cells: how many drops went through something solid there, -1 once that is beyond doubt */      /* land: planks that the water falls on */
 };
 struct Gear { NxVec3 pos, axis; float sign; NxActor* a = nullptr; NxMat34 rest; };
 struct Wheel { int id = 0, target = 0; NxVec3 pos, axis, contact; NxActor* a = nullptr; NxMat34 rest; float speed = 0, angle = 0, sign = 0; bool on = false; int calm = 0, tell = 0; std::vector<Gear> gears; };
 struct Fric { std::string name; float s, d, r, ns, nd; };
-struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; std::vector<Globe> tubes; unsigned steps = 0; bool fricDone = false; };
+struct Level { std::string name, world; std::vector<Source> src; std::vector<Wheel> wheels; std::vector<Fric> fric; std::vector<Globe> tubes; unsigned steps = 0; bool fricDone = false; std::vector<NxVec3> hard; /* where the level has fixed things that stop water */ };
 static Level* g_level; static std::string g_pending; static std::mutex g_pendingLock; static bool g_havePending; static std::atomic<bool> g_wetLevel; bool WetLevel() { return g_wetLevel; }
 static NxScene *g_scene, *g_next; static std::string g_slot; struct Watch { std::string what; NxVec3 p; }; static std::vector<Watch> g_watch;      // HD makes a new scene for every level
 static NxPhysicsSDK* g_sdk; static std::atomic<bool> g_oldBall;      // g_oldBall: the 2007 ball was in this level, even if only for a moment
@@ -60,6 +62,10 @@ static bool LoadLevel(const std::string& slot, Level& L) {
         else if (k == "friction") { Fric r; s >> r.name >> r.s >> r.d >> r.r >> r.ns >> r.nd; L.fric.push_back(r); }
         if (!s && !s.eof()) Log("bad line in %s: %s", slot.c_str(), line.c_str());
     }
+    if (std::ifstream v(g_dir + "levels\\" + L.name + ".vnl"); v) { NxVec3 at(0, 0, 0); bool still = false; while (std::getline(v, line)) {      // the level's own word on what stops water
+        size_t i = line.find("pos_x=\""); if (i != std::string::npos) { size_t j = line.find("pos_y=\""), k = line.find("pos_z=\""); if (j == std::string::npos || k == std::string::npos) continue; at = NxVec3((float)atof(&line[i + 7]), (float)atof(&line[j + 7]), (float)atof(&line[k + 7])); still = false; }
+        else if (line.find("\"dynamic\" value=\"false\"") != std::string::npos) still = true; else if (still && line.find("\"fluid_collision\" value=\"true\"") != std::string::npos) L.hard.push_back(at);
+    } Log("%d fixed things in %s stop water", (int)L.hard.size(), L.name.c_str()); }
     // 2007 removed tank water in a box right under the end of the trough, and a spill box under the trough pokes through its floor there. No removal in that end zone: the water falls off the level.
     // Water cannons stood in a cage of such boxes, four units to each side, which made the jet vanish in mid-air. They get no removal at all down to the same depth.
     if (g_set.fall > 0) for (Source& x : L.src) if (x.cannon) { x.drains.clear(); x.floor = x.pos.y - g_set.fall; x.life = g_set.cannonLife; Log("cannon %d: water falls to %.1f", x.id, x.floor); }
@@ -74,7 +80,7 @@ void LoadSettings() {
     std::map<std::string, float*> m = {
 #define S(x) {#x, &g_set.x}
         S(spacing), S(density), S(kernel), S(motionLimit), S(collDist), S(stiffness), S(viscosity), S(damping), S(staticRest), S(staticFric), S(dynRest), S(dynFric), S(push),
-        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray), S(rope), S(real), S(spray), S(oldBall), S(shadows), S(cannonView), S(cannonHatch), S(cannonMouse), S(cannonPush), S(cannonLife), S(cannonRest), S(cannonBounce), S(cannonSplash), S(plankSplash), S(plankHold), S(globe), S(cannonUp), S(cannonBack)
+        S(tankRate), S(tankSpeed), S(tankRadius), S(cannonRate), S(cannonSpeed), S(cannonRadius), S(tankLimit), S(forceCannon), S(tankDamping), S(tankSpacing), S(fall), S(fallTime), S(maxDrops), S(tapDamping), S(wheelSpeed), S(wheelDrops), S(contactRadius), S(draw), S(dropSize), S(enabled), S(packet), S(solid), S(sound), S(ripple), S(clear), S(rip), S(ripHold), S(ripMid), S(ripLate), S(ripEdge), S(ripSlow), S(ripWait), S(pin), S(fray), S(rope), S(real), S(spray), S(oldBall), S(shadows), S(cannonView), S(cannonHatch), S(cannonMouse), S(cannonPush), S(cannonLife), S(cannonRest), S(cannonBounce), S(cannonSplash), S(cannonWall), S(cannonDrag), S(cannonSeep), S(cannonFric), S(plankSplash), S(plankHold), S(globe), S(cannonUp), S(cannonBack)
 #undef S
     };
     while (std::getline(f, line)) { size_t e = line.find('='); if (e == std::string::npos || line[0] == ';') continue; std::string k = line.substr(0, e); while (!k.empty() && k.back() == ' ') k.pop_back(); auto i = m.find(k); if (i != m.end()) *i->second = (float)atof(line.c_str() + e + 1); }
@@ -253,10 +259,10 @@ static void StartFluid(Source& s) {
     NxFluidDesc d; const Settings& q = g_set;
     float speed = s.cannon ? q.cannonSpeed : q.tankSpeed, rate = s.cannon ? q.cannonRate : q.tankRate;
     d.maxParticles = (NxU32)std::min(q.maxDrops, rate * s.life * 1.15f + 64);
-    s.buf.assign(d.maxParticles, Drop()); s.ids.assign(d.maxParticles, 0); s.hit.assign(d.maxParticles, 0); s.normal.assign(d.maxParticles, NxVec3(0, 0, 0)); s.before.clear(); s.n = 0;
+    s.buf.assign(d.maxParticles, Drop()); s.ids.assign(d.maxParticles, 0); s.hit.assign(d.maxParticles, 0); s.normal.assign(d.maxParticles, NxVec3(0, 0, 0)); s.before.clear(); s.was.clear(); s.cells.clear(); s.floors.clear(); s.n = 0;
     d.restParticlesPerMeter = s.cannon ? q.spacing : q.tankSpacing; d.restDensity = q.density; d.kernelRadiusMultiplier = q.kernel; d.motionLimitMultiplier = s.cannon ? q.motionLimit : q.tankLimit; d.collisionDistanceMultiplier = q.collDist;
     d.packetSizeMultiplier = (NxU32)q.packet; d.stiffness = q.stiffness; d.viscosity = q.viscosity; d.damping = s.cannon ? q.damping : q.tankDamping;
-    d.restitutionForStaticShapes = s.cannon ? q.cannonBounce : q.staticRest;      /* without any bounce a jet straight against a wall ends up in the line between wall and floor, where nobody sees it */ d.dynamicFrictionForStaticShapes = q.staticFric; d.restitutionForDynamicShapes = q.dynRest; d.dynamicFrictionForDynamicShapes = q.dynFric;
+    d.restitutionForStaticShapes = s.cannon ? q.cannonBounce : q.staticRest;      /* without any bounce a jet straight against a wall ends up in the line between wall and floor, where nobody sees it */ d.dynamicFrictionForStaticShapes = s.cannon ? q.cannonFric : q.staticFric; d.restitutionForDynamicShapes = q.dynRest; d.dynamicFrictionForDynamicShapes = q.dynFric;
     d.simulationMethod = NX_F_SPH; d.collisionMethod = NX_F_STATIC | NX_F_DYNAMIC; d.collisionGroup = 10;
     d.flags = NX_FF_ENABLED;
     NxParticleData& w = d.particlesWriteData; w.numParticlesPtr = &s.n;
@@ -273,9 +279,9 @@ static void StartFluid(Source& s) {
 }
 static void StopFluid(Source& s) { if (s.fluid) { g_scene->releaseFluid(*s.fluid); s.fluid = nullptr; s.em = nullptr; s.n = 0; Log("fluid for %d removed", s.id); } }
 static void Drain(Source& s) {
-    if (!s.fluid || !s.n) return; static std::vector<NxU32> dead; dead.clear(); unsigned tick = s.tick++;
+    if (!s.fluid || !s.n) return; static std::vector<NxU32> dead; dead.clear(); unsigned tick = s.tick++; const float crowd = s.n > 1900 ? std::max(0.25f, 1 - (s.n - 1900) / 900.f) : 1; const unsigned seep = (unsigned)std::max(1.f, g_set.cannonSeep * crowd * 120);      /* much water costs much time, so it fades sooner while someone sprays on and on */
     for (NxU32 i = 0; i < s.n; i++) {
-        const Drop& p = s.buf[i]; NxVec3 v(p.x, p.y, p.z); if (s.cannon && p.vx * p.vx + p.vy * p.vy + p.vz * p.vz < g_set.cannonRest * g_set.cannonRest && (s.ids[i] * 2654435761u >> 16) % 60 == tick % 60) { dead.push_back(s.ids[i]); continue; }      // landed: seeps away in half a second on average, or a cannon floods its platform
+        const Drop& p = s.buf[i]; NxVec3 v(p.x, p.y, p.z); if (s.cannon && p.vx * p.vx + p.vy * p.vy + p.vz * p.vz < g_set.cannonRest * g_set.cannonRest && (s.ids[i] * 2654435761u >> 16) % seep == tick % seep) { dead.push_back(s.ids[i]); continue; }      // landed: seeps away within cannonSeep seconds, or a cannon floods its platform
         if (s.floor > -1e8f) { if (v.y < s.floor) { dead.push_back(s.ids[i]); continue; } if (v.x > s.zlo.x && v.x < s.zhi.x && v.z > s.zlo.z && v.z < s.zhi.z) continue; }
         for (const Box& b : s.drains) if (v.x >= b.lo.x && v.y >= b.lo.y && v.z >= b.lo.z && v.x <= b.hi.x && v.y <= b.hi.y && v.z <= b.hi.z) {
             NxVec3 r = v - b.c; auto in = [&](const NxVec3& a) { return fabsf(r.dot(a)) <= a.dot(a); };
@@ -295,6 +301,41 @@ static void Splash(Source& s) {
         auto r = [&](int k) { return ((h >> k) & 255) / 127.5f - 1; }; NxVec3 v = n * (0.12f * in) + NxVec3(0, 0.22f * in * (1 + 0.6f * r(8)), 0) + NxVec3(r(16), 0, r(24)) * (0.14f * in); id.push_back(s.ids[i]); dv.push_back(v * g_set.cannonSplash);
     }
     if (id.empty()) return; NxParticleUpdateData u; u.forceMode = NX_VELOCITY_CHANGE; u.numUpdates = (NxU32)id.size(); u.bufferId = id.data(); u.bufferIdByteStride = 4; u.bufferForce = &dv[0].x; u.bufferForceByteStride = 12; s.fluid->updateParticles(u);
+}
+// PhysX's fluid sorts its space into cells, here 2.29 wide, and in the game one of them let the jet straight through the logs in front of Cave World 5's
+// cannon, from x 6.857 on, while the next cell held. So look ahead along each fast drop's path and turn it round at a wall or hold it on a floor, whatever its cell knows.
+static bool Hard(Level& L, NxActor* a, int g) { if (g == 0 || g == 12) return true; if (g != 6 || a->isDynamic()) return false; NxVec3 p = a->getGlobalPosition(); for (const NxVec3& h : L.hard) if ((p - h).magnitudeSquared() < 0.0025f) return true; return false; }
+static std::array<int, 3> CellOf(const NxVec3& p) { const float w = g_set.kernel / g_set.spacing * g_set.packet; return { (int)floorf(p.x / w), (int)floorf(p.y / w), (int)floorf(p.z / w) }; }
+static void Wall(Source& s, float dt) {
+    if (!s.fluid || !s.cannon || !s.n || g_set.cannonWall <= 0) return; static std::vector<NxU32> id; static std::vector<NxVec3> dv; id.clear(); dv.clear(); const NxU32 mask = (1 << 0) | (1 << 6) | (1 << 12); static std::unordered_map<NxU32, NxVec3> now; now.clear();
+    if (g_set.cannonWall < 2 && s.tick % 2) for (NxU32 i = 0; i < s.n; i++) {      // who went through something? every second step, and only what moves
+        NxVec3 p(s.buf[i].x, s.buf[i].y, s.buf[i].z); now[s.ids[i]] = p; auto o = s.was.find(s.ids[i]); if (o == s.was.end()) continue; NxVec3 d = p - o->second; float len = d.magnitude(); if (len < 0.02f || len > 0.5f || s.cells[CellOf(p)] < 0) continue;
+        NxRaycastHit h; NxShape* q = g_scene->raycastClosestShape(NxRay(o->second, d / len), NX_STATIC_SHAPES, h, mask, len, NX_RAYCAST_SHAPE | NX_RAYCAST_IMPACT | NX_RAYCAST_DISTANCE); if (!q || h.distance > len - 0.003f || !Hard(*g_level, &q->getActor(), q->getGroup())) continue;
+        auto key = CellOf(h.worldImpact); int& c = s.cells[key]; if (c >= 0 && ++c >= 15) { c = -1; NxVec3 a = q->getActor().getGlobalPosition(); Log("cannon %d: PhysX lets water through solid things around (%.2f %.2f %.2f), cell %d %d %d, last one at (%.2f %.2f %.2f) in group %d; the mod stops it there", s.id, h.worldImpact.x, h.worldImpact.y, h.worldImpact.z, key[0], key[1], key[2], a.x, a.y, a.z, q->getGroup()); }
+    }
+    if (s.tick % 2) s.was.swap(now); if (s.tick % 60 == 0) for (auto& c : s.cells) if (c.second > 0) c.second = c.second / 2;      // a stray drop now and then means nothing
+    bool lost = g_set.cannonWall >= 2; for (auto& c : s.cells) lost |= c.second < 0; if (!lost) return;
+    for (NxU32 i = 0; i < s.n; i++) {
+        const Drop& p = s.buf[i]; NxVec3 v(p.vx, p.vy - 9.81f * dt, p.vz); float len = v.magnitude(); if (len < 0.02f) continue; const bool slow = len < 3; const float ahead = dt * (slow ? 2.5f : 1.5f);
+        if (g_set.cannonWall < 2) { auto in = [&](const NxVec3& q) { auto c = s.cells.find(CellOf(q)); return c != s.cells.end() && c->second < 0; }; NxVec3 a(p.x, p.y, p.z); if (!in(a) && !in(a + v * ahead)) continue; }
+        NxVec3 k(0, 0, 0), at(p.x, p.y, p.z); unsigned e = (s.ids[i] * 2654435761u) ^ (s.tick * 40503u); e ^= e >> 15; e *= 0x2C1B3C6Du; e ^= e >> 13; bool any = false;
+        if (!slow || (s.ids[i] + s.tick) % 2) for (int turn = 0; turn < 3 && len > 0.02f; turn++) {      // slow ones every second step;      // where a wall meets a floor one turn leads to the next
+            NxRay r(at, v / len); NxRaycastHit h; NxShape* q = g_scene->raycastClosestShape(r, NX_STATIC_SHAPES, h, mask, len * ahead + 0.03f, NX_RAYCAST_SHAPE | NX_RAYCAST_NORMAL | NX_RAYCAST_DISTANCE); if (!q) break;
+            int g = q->getGroup(); if (!Hard(*g_level, &q->getActor(), g)) break; NxVec3 n = h.worldNormal; float in = -v.dot(n), room = h.distance * in / len - 0.01f; if (in < 0.01f || room > in * ahead) break; if (g == 6) s.leak6++;      // room: how far it still is to the surface
+            NxVec3 d = n * (in < 0.5f ? in - std::max(0.f, room) / dt * 0.5f : in * (1 + g_set.cannonBounce)); if (d.dot(n) <= 0) break;
+            if (in >= 2.5f && e % 100 < 22) { auto f = [&](int b) { return ((e >> b) & 255) / 127.5f - 1; }; d += (n * (0.12f * in) + NxVec3(0, 0.22f * in * (1 + 0.6f * f(8)), 0) + NxVec3(f(16), 0, f(24)) * (0.14f * in)) * g_set.cannonSplash; }
+            k += d; v += d; len = v.magnitude(); any = true;
+        }
+        if (v.y < 0.5f) {      // skims along a floor that its cell has lost: hold it up, or the water around it presses it through, and brake it as a floor does
+            auto bit = [](float x) { return (unsigned long long)((int)floorf(x * 20) & 0xFFFFF); }; float& top = s.floors.try_emplace(bit(p.x) | bit(p.y) << 20 | bit(p.z) << 40, -1e9f).first->second;
+            if (top == -1e9f) { NxRaycastHit h; NxShape* q = g_scene->raycastClosestShape(NxRay(NxVec3(p.x, p.y, p.z), NxVec3(0, -1, 0)), NX_STATIC_SHAPES, h, mask, 0.07f, NX_RAYCAST_SHAPE | NX_RAYCAST_IMPACT | NX_RAYCAST_NORMAL); top = !q || !Hard(*g_level, &q->getActor(), q->getGroup()) ? -1e8f : h.worldNormal.y > 0.999f ? h.worldImpact.y : 1e9f; }
+            float gap = p.y - top; if (top > 1e8f || gap < -0.01f) { NxRaycastHit h; NxShape* q = g_scene->raycastClosestShape(NxRay(NxVec3(p.x, p.y, p.z), NxVec3(0, -1, 0)), NX_STATIC_SHAPES, h, mask, 0.02f, NX_RAYCAST_SHAPE | NX_RAYCAST_DISTANCE); gap = q && Hard(*g_level, &q->getActor(), q->getGroup()) ? h.distance : 1; }
+            if (gap < 0.02f) { float want = (0.012f - gap) * 25; if (v.y < want) { k += NxVec3(-v.x * g_set.cannonDrag, want - v.y, -v.z * g_set.cannonDrag); any = true; } }
+        }
+        if (!any) continue;
+        id.push_back(s.ids[i]); dv.push_back(k);
+    }
+    if (id.empty()) return; s.saved += (int)id.size(); NxParticleUpdateData u; u.forceMode = NX_VELOCITY_CHANGE; u.numUpdates = (NxU32)id.size(); u.bufferId = id.data(); u.bufferIdByteStride = 4; u.bufferForce = &dv[0].x; u.bufferForceByteStride = 12; s.fluid->updateParticles(u);
 }
 // Where Cave World 5's trough ends the water falls on three planks, 0.06 apart. A drop has no width for PhysX, so nearly the whole stream
 // went down one of those gaps. Here it lands as if it had: the fall turns into spread and some spray, and then it finds its own way through.
@@ -491,7 +532,7 @@ static void Step(float dt) {                      // right before the game's own
     if (L.steps == 120) for (auto& s : L.src) if (!s.cannon) { if (!s.body) Nearby("tank", s.id, s.pos, 1.5f); if (!s.tap) Nearby("tap", s.id, s.tapPos, 1.2f); } else if (!s.barrel) Nearby("cannon barrel", s.id, s.barrelPos, 1.2f);
     if (L.steps == 120) for (auto& w : L.wheels) { if (!w.a) Nearby("wheel", w.id, w.pos, 1.5f); for (auto& g : w.gears) if (!g.a) Nearby("gear of", w.id, g.pos, 0.6f); }
     for (auto& s : L.src) {
-        if (!s.fluid) continue; Drain(s); Splash(s); Land(s); Push(s); bool flow = false;
+        if (!s.fluid) continue; Drain(s); Splash(s); Wall(s, dt); Land(s); Push(s); bool flow = false;
         if (s.cannon) {
             flow = s.locked || (g_set.forceCannon && L.steps > 60);
             if (!flow) { std::lock_guard<std::mutex> l(g_cannonLock); for (auto& c : g_cannons) if (c.held && c.seen + 10 > g_stepNo && *(int*)((BYTE*)c.obj + 0x108) == s.id) flow = true; }
@@ -502,7 +543,7 @@ static void Step(float dt) {                      // right before the game's own
         if (flow != s.flowing) { s.flowing = flow; s.em->setFlag(NX_FEF_ENABLED, flow); Log("%s %d water %s", s.cannon ? "cannon" : "tank", s.id, flow ? "on" : "off"); }
     }
     Wheels(L, dt); Sounds(L);
-    if (L.steps % 600 == 0) for (auto& s : L.src) Log("  %d: %u drops%s", s.id, s.n, s.flowing ? "" : " (closed)"); if (L.steps % 600 == 0) { Log("  %d drops hit moving objects, %d pushes", g_hits, g_pushed); g_hits = g_pushed = 0; }
+    if (L.steps % 600 == 0) for (auto& s : L.src) { Log("  %d: %u drops%s", s.id, s.n, s.flowing ? "" : " (closed)"); if (s.saved) Log("  %d: %d drops turned round at a wall, %d of them at wood that PhysX keeps apart from water", s.id, s.saved, s.leak6); s.saved = s.leak6 = 0; } if (L.steps % 600 == 0) { Log("  %d drops hit moving objects, %d pushes", g_hits, g_pushed); g_hits = g_pushed = 0; }
 }
 static void Publish() {
     if (!g_level) return; std::lock_guard<std::mutex> l(g_dropLock); QueryPerformanceCounter(&g_dropTime); g_drops.clear(); g_globes.clear(); if (g_set.globe) g_globes = g_level->tubes; for (auto& s : g_level->src) { if (!s.cannon && g_set.globe) { NxVec3 f = s.right.cross(s.up); Globe b = { { s.right.x, s.right.y, s.right.z, s.up.x, s.up.y, s.up.z, f.x, f.y, f.z, s.pos.x, s.pos.y, s.pos.z }, 1 }; g_globes.push_back(b); } if (s.cannon && s.glass && g_set.globe) { Globe b = {}; NxMat34 m = s.glass->getGlobalPose(); for (int i = 0; i < 3; i++) { NxVec3 a = m.M.getColumn(i); a.get(b.m + 3 * i); } m.t.get(b.m + 9); g_globes.push_back(b); } size_t at = g_drops.size(); g_drops.insert(g_drops.end(), s.buf.begin(), s.buf.begin() + std::min((size_t)s.n, s.buf.size())); for (size_t k = 0; at < g_drops.size(); at++, k++) g_drops[at].density = (s.cannon ? 1.f : 0.f) + 2.f * (s.ids[k] & 4095); }      // the drawing needs to know where a drop came from, and a number that stays with it
