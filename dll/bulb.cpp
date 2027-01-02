@@ -8,6 +8,8 @@
 #include <map>
 #include <cmath>
 #include <cstring>
+#include <string_view>
+char g_holoSum[16]; bool g_holoKnown; std::string g_holoCode[2];      // the last: vertex and pixel shader of the version that knows where the water is
 typedef HRESULT (WINAPI *CompileF)(const void*, SIZE_T, const char*, const void*, void*, const char*, const char*, UINT, UINT, void**, void**); static CompileF o_compile[2];
 static std::string g_spots; static bool g_angular;      // globe = 2: the models' own triangles instead of rounder ones
  static GlobeShape g_shape[5];
@@ -19,6 +21,15 @@ bool GlobeShader(std::string& s) {      // false leaves the text as it was
         && Put(t, "float4 ps_main(VSOut i) : SV_TARGET {", post ? "\n    if (i.globe > 0.5) return float4(0, 0, 0, 0);" : "\n    if (i.globe > 0.5) return float4(1, 1, 1, 1);", true);
     if (ok) s = t; return ok;
 }
+// HD's shader for the see-through balls over a transformer, made to draw only the part that is asked for: 0 behind the water, 1 behind a cannon's bowl or a tank's dome, 2 in front of both.
+static bool HoloShader(std::string& s) {
+    std::string t = s; bool ok = Put(t, "struct VSOut {", "StructuredBuffer<float> water_z : register(t0, space77);\ncbuffer water_k : register(b0, space77) { uint water_row, water_part, water_any, water_bowls; float4 water_bowl[4]; };\n"
+        "uint water_side(float2 at, float deep, float3 place) {\n    if (water_any && deep > water_z[uint(at.y) * water_row + uint(at.x)]) return 0;\n    float3 d = place - eye_pos.xyz; float far = length(d); d /= far;\n"
+        "    for (uint k = 0; k < water_bowls; k++) { float3 m = water_bowl[k].xyz - eye_pos.xyz; float t = dot(m, d); if (t > 0 && t < far && dot(m, m) - t * t < water_bowl[k].w * water_bowl[k].w) return 1; }\n    return 2;\n}\n", false)
+        && Put(t, "nointerpolation uint texidx : INSTTEXIDX;", " float3 place : WATERAT; float deep : WATERZ;", true) && Put(t, "return o;", "o.place = wp.xyz; o.deep = o.pos.w; ", false)
+        && Put(t, "float4 ps_main(VSOut i) : SV_TARGET {", "\n    if (water_side(i.pos.xy, i.deep, i.place) != water_part) discard;", true);
+    if (ok) s = t; return ok;
+}
 template <int N> static HRESULT WINAPI H_Compile(const void* src, SIZE_T n, const char* name, const void* defs, void* inc, const char* entry, const char* target, UINT f1, UINT f2, void** code, void** err) {
     if (src && name && (!strcmp(name, "glass_pre") || !strcmp(name, "glass_post"))) {
         std::string s((const char*)src, n); size_t z = s.find('\0'); if (z != std::string::npos) s.resize(z);
@@ -26,7 +37,15 @@ template <int N> static HRESULT WINAPI H_Compile(const void* src, SIZE_T n, cons
         else if (SUCCEEDED(o_compile[N](s.data(), s.size(), name, defs, inc, entry, target, f1, f2, code, nullptr))) { Log("bowl: %s %s ready", name, entry); return S_OK; }
         else Log("bowl: %s %s did not compile, HD's own is used", name, entry);
     }
-    return o_compile[N](src, n, name, defs, inc, entry, target, f1, f2, code, err);
+    HRESULT h = o_compile[N](src, n, name, defs, inc, entry, target, f1, f2, code, err);
+    // The see-through balls over a transformer: render.cpp draws them after the water, and knows them by the checksum in the compiled shader.
+    if (SUCCEEDED(h) && code && *code && src && target && std::string_view((const char*)src, n).find("return faded * 0.3;") != std::string_view::npos) {
+        const bool pixel = !strncmp(target, "ps_", 3); std::string t((const char*)src, n); size_t z = t.find('\0'); if (z != std::string::npos) t.resize(z); void* mine = nullptr;
+        if (HoloShader(t) && SUCCEEDED(o_compile[N](t.data(), t.size(), name, defs, inc, entry, target, f1, f2, &mine, nullptr)) && mine) { void** w = *(void***)mine; const char* q = (const char*)((void* (STDMETHODCALLTYPE*)(void*))w[3])(mine); g_holoCode[pixel].assign(q, ((SIZE_T (STDMETHODCALLTYPE*)(void*))w[4])(mine)); ((ULONG (STDMETHODCALLTYPE*)(void*))w[2])(mine); }
+        else Log("hologram: %s is not the text this was made for, it is drawn as HD does", entry ? entry : "?");
+        if (!pixel) return h;
+        void** v = *(void***)*code; const char* p = (const char*)((void* (STDMETHODCALLTYPE*)(void*))v[3])(*code); if (p && ((SIZE_T (STDMETHODCALLTYPE*)(void*))v[4])(*code) > 20 && !memcmp(p, "DXBC", 4)) { memcpy(g_holoSum, p + 4, 16); g_holoKnown = true; Log("hologram shader found"); } }
+    return h;
 }
 // HD's own model of the tank. Its outer skin has only 120 triangles, so the outline dips 3.8% inside a circle; each is cut in four twice and pushed out to a true sphere (0.4%).
 static const float C[3] = { 0.0019f, 0.3538f, -0.0007f };      // the middle of the bowl, in the tank's own axes

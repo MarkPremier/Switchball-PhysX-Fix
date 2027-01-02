@@ -4,6 +4,8 @@
 // screen are told the number of the level the PhysX version was made from; the file itself is read from physx_water\levels.
 #include "common.h"
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <cstring>
 static const int CUSTOM = 998, MENU = 999, SPARE = 63;                       // the profile has 64 places per table and HD uses 38
 struct Bonus { int number; const char* file; unsigned press, handler; };
@@ -13,8 +15,25 @@ static bool Is(const char* path, const char* name) {
     const char* b = path; for (const char* p = path; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
     size_t n = strlen(name); return !_strnicmp(b, name, n) && !_stricmp(b + n, ".vnl");
 }
+// start.txt, one line per level, "cloudworld5 5": the level starts at its savegate 5 instead of at the beginning, by way of a copy of the level file in which
+// the first start point has the place and the ball of that gate's. The ball then touches the gate at once and the game goes on from there as usual.
+static std::string g_from;
+static std::string Value(const std::string& s, const char* key, size_t* at = nullptr, size_t* len = nullptr) {
+    size_t i = s.find(key); if (i == std::string::npos) return ""; i = s.find("value=\"", i); if (i == std::string::npos) return ""; i += 7; size_t e = s.find('"', i); if (e == std::string::npos) return ""; if (at) { *at = i; *len = e - i; } return s.substr(i, e - i);
+}
+static std::string FromGate(const std::string& name) {
+    int gate = 0; { std::ifstream f(g_dir + "start.txt"); std::string n; int k; while (f >> n >> k) if (n == name) gate = k; } if (gate <= 0) return "";
+    std::ifstream f(g_dir + "levels\\" + name + ".vnl", std::ios::binary); std::string s((std::istreambuf_iterator<char>(f)), {}); size_t first = 0, fe = 0, other = 0, oe = 0; const char* tag = "<object type=\"PLAYER_SPAWNPOINT\"";
+    for (size_t i = s.find(tag); i != std::string::npos; i = s.find(tag, i + 1)) {
+        size_t e = s.find("</object>", i); if (e == std::string::npos) break; std::string o = s.substr(i, e - i); if (Value(o, "\"first_spawnpoint\"") == "true") { first = i; fe = e; } if (atoi(Value(o, "\"order_number\"").c_str()) == gate) { other = i; oe = e; }
+    }
+    if (!first || !other || first == other) { Log("start.txt: %s has no savegate %d", name.c_str(), gate); return ""; }
+    std::string a = s.substr(first, fe - first), b = s.substr(other, oe - other); size_t ap = a.find("right_x="), ae = a.find('>'), bp = b.find("right_x="), be = b.find('>'); if (ap > ae || bp > be) return ""; a.replace(ap, ae - ap, b, bp, be - bp);
+    for (const char* k : { "\"default_ball\"", "\"airball_can_spawn\"", "\"marbleball_can_spawn\"", "\"powerball_can_spawn\"", "\"steelball_can_spawn\"" }) { size_t at, len; std::string v = Value(b, k); if (!v.empty() && !Value(a, k, &at, &len).empty()) a.replace(at, len, v); }
+    s.replace(first, fe - first, a); CreateDirectoryA((g_dir + "start").c_str(), nullptr); std::string to = g_dir + "start\\" + name + ".vnl"; std::ofstream w(to, std::ios::binary); w << s; w.close(); if (!w) return ""; Log("start.txt: %s starts at savegate %d", name.c_str(), gate); return to;
+}
 const char* BonusFile(const char* path) {     // the PhysX version while a bonus level is on, else null
-    if (!g_now || !path || !Is(path, g_now->file)) return nullptr;
+    if (!g_now || !path || !Is(path, g_now->file)) return nullptr; if (!g_from.empty()) return g_from.c_str();
     static thread_local std::string s; s = g_dir + "levels\\" + g_now->file + ".vnl"; return s.c_str();
 }
 int BonusLevel() { return g_now ? g_now->number : -1; }
@@ -51,7 +70,7 @@ static void H_World(void* self, const char* id) {
 static void H_Level(void* self, int n) {      // starts a level: opens its file and builds the scene
     bool was = g_now != nullptr; g_now = n == CUSTOM ? g_want : nullptr; if (!g_now) g_want = nullptr; g_path = false;
     if (was && n == MENU) g_exe[0x4384d4] = 0;                               // HD would go to its "My Levels" page, which this version hides
-    if (g_now) Log("bonus level %s starts, not counted by the game", g_now->file); else if (was) Log("bonus level over");
+    g_from = g_now ? FromGate(g_now->file) : ""; if (g_now) Log("bonus level %s starts, not counted by the game", g_now->file); else if (was) Log("bonus level over");
     ((LevelF)(g_exe + 0x97e90))(self, g_now ? g_now->number : n);
 }
 static void H_Music(void* self, int n) { ((LevelF)(g_exe + 0xac1e0))(self, g_now ? g_now->number : n); }

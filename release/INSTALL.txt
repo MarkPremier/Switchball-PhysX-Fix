@@ -1,4 +1,4 @@
-SWITCHBALL PHYSX MOD 0.9.4
+SWITCHBALL PHYSX MOD 0.9.5
 The PhysX card levels of Switchball (2007) in Switchball HD
 
 YOU NEED

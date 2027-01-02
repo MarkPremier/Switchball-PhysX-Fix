@@ -116,7 +116,7 @@ static class Convert07 {
 
 // ---------------------------------------------------------------- install, remove
 class Mod {
-    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.4";
+    public static readonly Encoding L1 = Encoding.GetEncoding(28591); public const string Version = "0.9.5";
     const string TestedExe = "41ecfee8cc01abe478d58af17ef562d38ef8b8636322a3e8091a216e93a422b2";
     static readonly string[] Levels = { "caveworld5", "cloudworld5", "iceworld6", "lavaworld4" }, Worlds = { "cave", "cloud", "ice", "lava" }, LevelHash = {
         "51464cb57c083d2dcfa0d65d6a6f30018162dd5b59fb00235c6426540c424f07", "15d5e308ae7f43d5c654f27187fe7f7996a6480702126f1a71bdcb7ca09b533c", "0317746f2f35f3c067d7e1a999dbca74360f6de176eac697328f662c8e35e357", "459771459e554b35a3567a6d12661a0f4fa3f22aa9abbfe3f6fc39d3fdbf1ab4" };
@@ -151,6 +151,18 @@ class Mod {
             + "#slevel_tutorial.physx #title25 { display: block; }\r\n#slevel_tutorial.physx #string_description25 { display: flex; }\r\n</style>\r\n</head>\r\n", Help);
         return One(t, last, last + "\t<p id=\"title25\">Water Cannon</p>\r\n\t<p id=\"string_description25\" class=\"vc\"><span>Water cannons SPRAY water for as long as you hold the action button.</span></p>\r\n", Help);
     }
+    // The loading screen names the PhysX version: HD would say "Level 5" and light up the 5, as it does for its own level. The row of numbers gets a seventh place, as the level menu has,
+    // and that is the one lit. The DLL marks the page "physx" for a bonus level; without that mark nothing changes.
+    const string Load = "data/rmlui/loadscreen.rml";
+    static string LoadPage(string t) {
+        string me = "#loadscreen.physx ", css = "#loading_physx, #loading_slot7 { display: none; }\r\n" + me + "#loading_level { display: none; }\r\n"
+            + me + "#loading_physx { display: block; position: absolute; left: 1240px; top: 417px; width: 560px; height: 112px; font-size: 84px; font-weight: 700; text-align: center; white-space: nowrap; color: #fff0b8; font-effect: glow(0px 12px #ffbd3ec0), shadow(0px 1px #683b1950), loading-gradient(#fffce0 #f3ad3e); }\r\n"
+            + me + ".loading-slot.current { color: #f4fcff; border: 2px transparent; font-weight: 600; font-effect: glow(0px 4px #86d9ff70), loading-gradient(#ffffff #b5ddff); decorator: loading-disc(#ffffffff 36px 0px); }\r\n"
+            + me + "#loading_slot7 { display: block; font-size: 20px; color: #fff4d3; font-weight: 700; font-effect: glow(0px 6px #ffe295a0), loading-gradient(#fffef0 #ffd57c); decorator: loading-disc-gold(#ffffffff 36px 0px); }\r\n";
+        for (int i = 1; i < 8; i++) css += me + "#loading_slot" + i + " { left: " + (1168 + 78 * i) + "px; }\r\n"; string nl = t.Contains("\r\n") ? "\r\n" : "\n", six = "<p id='loading_slot6' class='loading-slot'>6</p>", level = "<p id=\"loading_level\"></p>";
+        t = One(t, "</head>" + nl, Mark + nl + "<style>" + nl + css.Replace("\r\n", nl) + "</style>" + nl + "</head>" + nl, Load); t = One(t, level, level + "<p id=\"loading_physx\">PhysX Level</p>", Load);
+        return One(t, six, six + "<p id='loading_slot7' class='loading-slot'>PhysX</p>", Load);
+    }
     // Two more rows on the settings page. All rows move closer together to make room; the DLL does the rest (menu.cpp).
     const string Rows = "data/rmlui/help_settings.rml";
     static string SettingsPage(string t) {
@@ -174,10 +186,10 @@ class Mod {
             + i + "0\" class=\"chooser-item\"><span>" + a + "</span></p>\r\n" + i + "1\" class=\"chooser-item off\"><span>" + b + "</span></p>\r\n\t</div>\r\n";
     }
     // The game files that the mod changes. Each is recognised by what the mod puts in it, so a game update or a Steam repair is told apart from the mod.
-    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; yield return Help; yield return Rows; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
+    static IEnumerable<string> Changed() { yield return "PhysXLoader64.dll"; yield return "data/switchball.vnr"; yield return Glass; yield return Help; yield return Rows; yield return Load; foreach (var w in Worlds) { yield return "data/rmlui/single_level_" + w + ".rml"; yield return "data/rmlui/single_level_" + w + ".rcss"; } }
     static bool Ours(string rel, byte[] b) {
         string t = L1.GetString(b); if (rel.EndsWith(".dll")) return t.Contains("Water_CreatePhysicsSDK") || t.Contains("physx_water\\"); if (rel.EndsWith(".vnr")) return t.Contains(Row("d_watertank")) && File0(t);
-        if (rel == Help || rel == Rows) return t.Contains(Mark); return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
+        if (rel == Help || rel == Rows || rel == Load) return t.Contains(Mark); return t.Contains(rel.EndsWith(".rml") ? "id=\"Btn7\"" : "/* PhysX bonus level */");
     }
     static bool File0(string t) { return Tex.All(x => t.Contains(Row(x))); }
     static string Row(string x) { return "rid=\"" + Crc("render_texture_" + x) + "\" tid=\"" + Crc("dds") + "\""; }
@@ -220,7 +232,7 @@ class Mod {
             add["physx_water/" + n + ".txt"] = L1.GetBytes(Convert07.Water(n, old, src.Text(set07 + "physic.vnp"), src.Text(set07 + "physic_hw.vnp"), File.ReadAllText(P("data/bod/" + w + "_world/script/physic.vnp"), L1)));
             string page = "data/rmlui/single_level_" + w; set[page + ".rml"] = L1.GetBytes(Page(L1.GetString(orig[page + ".rml"]), Number[i], page + ".rml")); set[page + ".rcss"] = L1.GetBytes(Style(L1.GetString(orig[page + ".rcss"]), page + ".rcss")); say("Converted " + n);
         }
-        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass]))); set[Help] = L1.GetBytes(HelpPage(L1.GetString(orig[Help]))); set[Rows] = L1.GetBytes(SettingsPage(L1.GetString(orig[Rows])));
+        List<string> tex; set["data/switchball.vnr"] = L1.GetBytes(Vnr(orig["data/switchball.vnr"], out tex)); set["PhysXLoader64.dll"] = Res("PhysXLoader64.dll"); set[Glass] = L1.GetBytes(Loading(L1.GetString(orig[Glass]))); set[Help] = L1.GetBytes(HelpPage(L1.GetString(orig[Help]))); set[Rows] = L1.GetBytes(SettingsPage(L1.GetString(orig[Rows]))); set[Load] = L1.GetBytes(LoadPage(L1.GetString(orig[Load])));
         foreach (var w in Worlds) { byte[] p = Res("physx_load_" + w + ".png"); if (p != null) add["data/rmlui/physx_load_" + w + ".png"] = p; }
         foreach (var x in tex) { var d = src.Get("resource/common/graphic/texture/" + x + ".dds"); if (L1.GetString(d, 0, 4) != "DDS ") throw new Stop(x + " did not unpack cleanly."); add["data/bod/common/render/texture/" + x + ".dds"] = d; }
         if (!skipSound) foreach (var s in Sounds) {
@@ -236,9 +248,9 @@ class Mod {
         foreach (var rel in Changed()) { byte[] now = File.ReadAllBytes(P(rel)); if (!Ours(rel, now)) continue; if (File.Exists(B(rel)) && !Ours(rel, File.ReadAllBytes(B(rel)))) { Write(P(rel), File.ReadAllBytes(B(rel))); n++; } else stuck.Add(rel); }
         if (stuck.Count > 0) throw new Stop("There is no backup of: " + string.Join(", ", stuck) + "\r\nUse Steam's Properties > Installed Files > Verify, then press Remove again to clear the mod's own files.");
         string vnr = File.ReadAllText(P("data/switchball.vnr"), L1); foreach (var x in Tex) if (!vnr.Contains(Row(x))) n += Gone(P("data/bod/common/render/texture/" + x + ".dds"));
-        n += Gone(Real); foreach (var w in Worlds) n += Gone(P("data/rmlui/physx_load_" + w + ".png")); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt", "menu.txt" }) n += Gone(Path.Combine(water, f));
+        n += Gone(Real); foreach (var w in Worlds) n += Gone(P("data/rmlui/physx_load_" + w + ".png")); foreach (var l in Levels) { n += Gone(Path.Combine(water, l + ".txt")); n += Gone(Path.Combine(water, "levels", l + ".vnl")); Gone(Path.Combine(water, "start", l + ".vnl")); } foreach (var f in new[] { "water_pour.wav", "water_cannon.wav", "log.txt", "unlock.txt", "my_unlocks.txt", "menu.txt", "start.txt" }) n += Gone(Path.Combine(water, f));
         foreach (var rel in Changed()) Gone(B(rel));
-        foreach (var d in new[] { @"backup\files\data\rmlui", @"backup\files\data", @"backup\files", "backup", "levels", "" }.Select(x => Path.Combine(water, x))) if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
+        foreach (var d in new[] { @"backup\files\data\rmlui", @"backup\files\data", @"backup\files", "backup", "levels", "start", "" }.Select(x => Path.Combine(water, x))) if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
         say(n == 0 ? "The mod is not installed here; nothing to remove." : "Switchball HD is back to how it was."); if (Directory.Exists(Path.Combine(back, "save"))) say("Copies of your save were left in " + Path.Combine(back, "save"));
     }
     static int Gone(string f) { if (!File.Exists(f)) return 0; File.Delete(f); return 1; }

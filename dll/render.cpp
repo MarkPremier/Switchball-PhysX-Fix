@@ -5,6 +5,7 @@
 #include <map>
 #include <algorithm>
 #include <set>
+#include <memory>
 #include <cstring>
 #include <cmath>
 #include "out/vs_drop.h"
@@ -20,12 +21,13 @@ struct View { ID3D12Resource* res; DXGI_FORMAT fmt; UINT w, h, samples; bool ms;
 static std::mutex g_mx; static std::unordered_map<SIZE_T, View> g_rtv, g_dsv; static std::unordered_map<void*, int> g_rsB0;  // root signature -> index of its b0 root CBV
 static ID3D12Device* g_dev; static D3D12_GPU_VIRTUAL_ADDRESS g_bigCbv; static bool g_broken;
 struct Arg { int kind = 0; UINT64 v = 0; std::vector<UINT> c; };          // 1 table, 2 CBV, 3 SRV, 4 UAV, 5 constants
+struct Late;
 struct State {
     ID3D12RootSignature* rs = nullptr; ID3D12PipelineState* pso = nullptr; std::vector<Arg> args; ID3D12DescriptorHeap* heaps[2] = {}; UINT nHeaps = 0;
     D3D12_PRIMITIVE_TOPOLOGY topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED; D3D12_VERTEX_BUFFER_VIEW vb[8] = {}; UINT vbSet = 0; D3D12_INDEX_BUFFER_VIEW ib = {}; bool hasIb = false;
     D3D12_VIEWPORT vp[8] = {}; UINT nVp = 0; D3D12_RECT sc[8] = {}; UINT nSc = 0; float blend[4] = { 1, 1, 1, 1 }; bool hasBlend = false; UINT sref = 0;
     D3D12_CPU_DESCRIPTOR_HANDLE rt[8] = {}; UINT nRt = 0; D3D12_CPU_DESCRIPTOR_HANDLE ds = {}; bool hasDs = false;
-    ID3D12Resource* scene = nullptr; D3D12_CPU_DESCRIPTOR_HANDLE sceneRt = {}, sceneDs = {}; UINT draws = 0; D3D12_GPU_VIRTUAL_ADDRESS frame = 0;
+    ID3D12Resource* scene = nullptr; D3D12_CPU_DESCRIPTOR_HANDLE sceneRt = {}, sceneDs = {}; UINT draws = 0; D3D12_GPU_VIRTUAL_ADDRESS frame = 0; std::vector<std::shared_ptr<Late>> late;
 };
 static std::unordered_map<void*, State> g_state; static thread_local bool t_in; static bool g_reversed; static unsigned g_logged;
 static State& St(void* c) { static thread_local void* lc; static thread_local State* ls; if (lc == c) return *ls; std::lock_guard<std::mutex> l(g_mx); lc = c; ls = &g_state[c]; return *ls; }
@@ -33,7 +35,7 @@ static State& St(void* c) { static thread_local void* lc; static thread_local St
 // ---- drawing
 struct Target { ID3D12Resource *field = nullptr, *copy = nullptr, *z[3] = {};          // z: nearest drop, then two for smoothing back and forth
     UINT w = 0, h = 0, samples = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN, dfmt = DXGI_FORMAT_UNKNOWN; };
-static Target g_t; static ID3D12Resource* g_fieldMs; static ID3D12DescriptorHeap *g_srvHeap, *g_rtvHeap; static ID3D12RootSignature* g_rs; static ID3D12PipelineState *g_psoDrop, *g_psoFull, *g_psoSmooth, *g_psoSmooth1;
+static Target g_t; static ID3D12Resource *g_fieldMs, *g_zBuf; static UINT g_zRow; /* how far the water is at each pixel, for the holograms */ static ID3D12DescriptorHeap *g_srvHeap, *g_rtvHeap; static ID3D12RootSignature* g_rs; static ID3D12PipelineState *g_psoDrop, *g_psoFull, *g_psoSmooth, *g_psoSmooth1;
 static ID3D12PipelineState *g_psoGlobe; static ID3D12Resource* g_up[16]; static Drop* g_upPtr[16];      // the second eight hold the glass bowls
 static UINT g_upAt; static const UINT MAXD = 16384, GLASS = 65536, SKY = 6144;      // places in each buffer: the sky picture for the fog (water.hlsl has the same number), then room for MAXD drops (first eight) or GLASS corners
  static LARGE_INTEGER g_freq;
@@ -66,6 +68,7 @@ static bool Prepare(const View& rt, const View& ds) {
     g_t.field = Tex(rt.w, rt.h, FF, 1, rt.samples > 1 ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); g_t.copy = Tex(rt.w, rt.h, rt.fmt, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); if (!g_t.field || !g_t.copy) return false;
     if (rt.samples > 1 && !(g_fieldMs = Tex(rt.w, rt.h, FF, rt.samples, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET))) return false;
     for (int i = 0; i < 3; i++) if (!(g_t.z[i] = Tex(rt.w, rt.h, DXGI_FORMAT_R32_FLOAT, i ? 1 : rt.samples, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))) return false;
+    { g_zRow = (rt.w * 4 + 255) / 256 * 64; D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC r = {}; r.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; r.Width = (UINT64)g_zRow * 4 * rt.h; r.Height = 1; r.DepthOrArraySize = 1; r.MipLevels = 1; r.SampleDesc.Count = 1; r.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; if (FAILED(hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &r, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_zBuf)))) return Fail("depth buffer", hr); }
     static UINT slot; slot = (slot + 1) % 32; UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); D3D12_CPU_DESCRIPTOR_HANDLE c = g_srvHeap->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)slot * 5 * inc;
     g_dev->CreateShaderResourceView(g_t.field, nullptr, c); c.ptr += inc; g_dev->CreateShaderResourceView(g_t.copy, nullptr, c); for (auto* z : g_t.z) { c.ptr += inc; g_dev->CreateShaderResourceView(z, nullptr, c); } g_upAt = slot << 8 | (g_upAt & 7);
     g_dev->CreateRenderTargetView(g_fieldMs ? g_fieldMs : g_t.field, nullptr, g_rtvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -92,12 +95,30 @@ static void Restore(CL* c, State& s) {
     if (s.nVp) c->RSSetViewports(s.nVp, s.vp); if (s.nSc) c->RSSetScissorRects(s.nSc, s.sc); if (s.hasBlend) c->OMSetBlendFactor(s.blend); c->OMSetStencilRef(s.sref);
     if (s.nRt || s.hasDs) c->OMSetRenderTargets(s.nRt, s.nRt ? s.rt : nullptr, FALSE, s.hasDs ? &s.ds : nullptr);
 }
+// Setting "puddle": a thin sheet of cannon water on a floor is only a layer of single drops, which shows as blobs. Here each drop learns whether it is part of such a sheet: its neighbours
+// lie at one height and it neither rises nor falls. Tank water has bigger drops and joins by itself. The shader draws those as wide flat discs that run into each other. life carries it: 2 x (share of 31 + 32 x width).
+static void Puddles(std::vector<Drop>& d, double now) {
+    struct Cell { int key = -1, low = 0, high = 0; float lo = 0; }; static std::vector<float> ground; static std::vector<Cell> grid; static std::unordered_map<int, std::pair<float, unsigned>> was; static double last; static unsigned turn; grid.assign(16384, Cell()); turn++;
+    const float size = 0.2f, ease = last > 0 ? 1 - expf(-(float)std::min(0.1, std::max(0.0, now - last)) * 12) : 1; last = now; auto fl = [&](float v) { return (int)floorf(v / size); };
+    auto find = [&](int x, int y, int z, bool make) -> Cell* { int key = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & 0x7fffffff; for (int k = 0; k < 8; k++) { Cell& c = grid[(key + k) & 16383]; if (c.key == key) return &c; if (c.key < 0) { if (!make) return nullptr; c.key = key; c.lo = 1e9f; return &c; } } return nullptr; };
+    auto gun = [](const Drop& p) { return ((long long)p.density & 1) != 0; }; for (const Drop& p : d) if (gun(p)) if (Cell* c = find(fl(p.x), fl(p.y), fl(p.z), true)) c->lo = std::min(c->lo, p.y);
+    ground.resize(d.size()); for (size_t k = 0; k < d.size(); k++) { const Drop& p = d[k]; if (!gun(p)) continue; float lo = p.y; int x = fl(p.x), y = fl(p.y), z = fl(p.z); for (int i = 0; i < 18; i++) if (Cell* c = find(x + i % 3 - 1, y - i / 9, z + i / 3 % 3 - 1, false)) lo = std::min(lo, c->lo); ground[k] = lo; if (Cell* c = find(x, y, z, false)) (p.y < lo + 0.11f ? c->low : c->high)++; }
+    auto step = [](float a, float b, float v) { v = std::min(1.f, std::max(0.f, (v - a) / (b - a))); return v * v * (3 - 2 * v); };
+    for (size_t k = 0; k < d.size(); k++) {
+        Drop& p = d[k]; if (!gun(p)) { p.life = std::min(p.life, 1.f); continue; } int n = 0, above = 0, x = fl(p.x), y = fl(p.y), z = fl(p.z); for (int i = 0; i < 27; i++) if (Cell* c = find(x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1, false)) { n += c->low; above += c->high; }
+        float flat = (1 - step(0.07f, 0.13f, p.y - ground[k])) * (1 - step(0.25f, 0.7f, above / (float)std::max(n, 1))) * (1 - step(6.0f, 8.5f, sqrtf(p.vx * p.vx + p.vz * p.vz))) * (1 - step(0.5f, 1.2f, fabsf(p.vy))) * step(1, 4, (float)n), wide = std::min(0.28f, std::max(0.16f, 2.0f * sqrtf(0.36f / std::max(n, 1))));
+        auto& w = was[(int)p.density]; if (w.second) flat = w.first + (flat - w.first) * ease; w = { flat, turn }; p.life = std::min(1.f, std::max(0.f, p.life)) + 2.f * ((int)(flat * 31 + 0.5f) + 32 * (int)((wide - 0.08f) / 0.01f + 0.5f));
+    }
+    if (turn % 64 == 0) for (auto i = was.begin(); i != was.end();) i = i->second.second + 8 < turn ? was.erase(i) : std::next(i);
+}
+static void Holograms(CL* c, State& s, UINT part, bool water, const std::vector<Globe>& gl);
 static void Paint(CL* c, State& s) {
     static thread_local std::vector<Drop> d; static thread_local std::vector<Globe> gl; std::string world; double age = 0;
     { std::lock_guard<std::mutex> l(g_dropLock); gl = g_globes; if (!g_set.draw) d.clear(); else d = g_drops; if (d.empty() && gl.empty()) return; world = g_worldName; LARGE_INTEGER n; QueryPerformanceCounter(&n); if (g_freq.QuadPart) age = double(n.QuadPart - g_dropTime.QuadPart) / g_freq.QuadPart; }
     View rt, ds; { std::lock_guard<std::mutex> l(g_mx); auto a = g_rtv.find(s.sceneRt.ptr), b = g_dsv.find(s.sceneDs.ptr); if (a == g_rtv.end() || b == g_dsv.end()) return; rt = a->second; ds = b->second; }
     D3D12_GPU_VIRTUAL_ADDRESS fr = s.frame ? s.frame : g_bigCbv; if (!fr) { if (g_logged < 40) { g_logged = 40; Log("no camera block found; water not drawn"); } return; }
     if (rt.w != ds.w || rt.h != ds.h || rt.samples != ds.samples || !Prepare(rt, ds)) return;
+    if (g_set.puddle > 0 && !d.empty()) { LARGE_INTEGER a, b; QueryPerformanceCounter(&a); Puddles(d, g_freq.QuadPart ? double(a.QuadPart) / g_freq.QuadPart : 0); QueryPerformanceCounter(&b); static double most; static int seen; most = std::max(most, 1000.0 * (b.QuadPart - a.QuadPart) / std::max<LONGLONG>(1, g_freq.QuadPart)); if (++seen == 300) Log("puddles: %d drops, at most %.2f ms", (int)d.size(), most); } else for (Drop& p : d) p.life = std::min(p.life, 1.f);      // the shader only needs the last bit of a drop's life, and reads more into numbers over 2
     UINT n = (UINT)std::min<size_t>(d.size(), MAXD), u = ((g_upAt & 7) + 1) & 7, slot = g_upAt >> 8; g_upAt = slot << 8 | u; memcpy(g_upPtr[u] + SKY, d.data(), n * sizeof(Drop));
     static std::string skyIn[8]; if (skyIn[u] != world) { skyIn[u] = world; auto& sky = FogSky(world); for (UINT b : { u, 8 + u }) for (UINT i = 0; i < SKY; i++) g_upPtr[b][i] = sky.size() == SKY * 3 ? Drop{ sky[i * 3], sky[i * 3 + 1], sky[i * 3 + 2], 1 } : Drop{}; }
     static const float look[4][8] = { /* hues of the 2007 cave, ice and lava drop pictures; cloud had none */ { 4.4f, 1.6f, 0.9f, 0.9f, 0.04f, 0.20f, 0.55f, 0.9f }, { 4.2f, 2.8f, 0.5f, 0.9f, 0.02f, 0.27f, 0.85f, 0.9f }, { 5.0f, 1.0f, 0.9f, 0.9f, 0.02f, 0.36f, 0.42f, 0.9f }, { 4.4f, 1.4f, 0.7f, 0.7f, 0.03f, 0.27f, 0.70f, 0.8f } };
@@ -108,8 +129,9 @@ static void Paint(CL* c, State& s) {
     auto copyScene = [&] { if (rt.samples > 1) { Bar(c, scene, RT, D3D12_RESOURCE_STATE_RESOLVE_SOURCE); Bar(c, g_t.copy, SR, D3D12_RESOURCE_STATE_RESOLVE_DEST); c->ResolveSubresource(g_t.copy, 0, scene, 0, rt.fmt); Bar(c, scene, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, RT); Bar(c, g_t.copy, D3D12_RESOURCE_STATE_RESOLVE_DEST, SR); }
     else { Bar(c, scene, RT, D3D12_RESOURCE_STATE_COPY_SOURCE); Bar(c, g_t.copy, SR, D3D12_RESOURCE_STATE_COPY_DEST); D3D12_TEXTURE_COPY_LOCATION a = {}, b = {}; a.pResource = g_t.copy; b.pResource = scene; a.Type = b.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; c->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); Bar(c, scene, D3D12_RESOURCE_STATE_COPY_SOURCE, RT); Bar(c, g_t.copy, D3D12_RESOURCE_STATE_COPY_DEST, SR); } };
     D3D12_VIEWPORT vp = { 0, 0, (float)rt.w, (float)rt.h, 0, 1 }; D3D12_RECT sc = { 0, 0, (LONG)rt.w, (LONG)rt.h }; D3D12_CPU_DESCRIPTOR_HANDLE fh = g_rtvHeap->GetCPUDescriptorHandleForHeapStart(); const float zero[4] = {};
-    c->SetDescriptorHeaps(1, &g_srvHeap); c->SetGraphicsRootSignature(g_rs); c->SetGraphicsRootConstantBufferView(0, fr); c->SetGraphicsRoot32BitConstants(1, 20, con, 0); c->SetGraphicsRootShaderResourceView(2, g_up[u]->GetGPUVirtualAddress()); c->SetGraphicsRootDescriptorTable(3, tab); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc);
-    if (n) { copyScene(); if (!g_fieldMs) Bar(c, g_t.field, SR, RT);
+    auto mine = [&] { c->SetDescriptorHeaps(1, &g_srvHeap); c->SetGraphicsRootSignature(g_rs); c->SetGraphicsRootConstantBufferView(0, fr); c->SetGraphicsRoot32BitConstants(1, 20, con, 0); c->SetGraphicsRootShaderResourceView(2, g_up[u]->GetGPUVirtualAddress()); c->SetGraphicsRootDescriptorTable(3, tab); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); }; mine();
+    const bool holo = !s.late.empty();
+    if (n) { if (!g_fieldMs) Bar(c, g_t.field, SR, RT);
     D3D12_CPU_DESCRIPTOR_HANDLE zh[3]; for (int i = 0; i < 3; i++) { zh[i] = fh; zh[i].ptr += (SIZE_T)(i + 1) * g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); } const float far1[4] = { 1e6f, 0, 0, 0 }; Bar(c, g_t.z[0], SR, RT);
     c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); D3D12_CPU_DESCRIPTOR_HANDLE two[2] = { zh[0], fh }; c->OMSetRenderTargets(2, two, FALSE, &s.sceneDs); c->ClearRenderTargetView(fh, zero, 0, nullptr); c->ClearRenderTargetView(zh[0], far1, 0, nullptr); c->SetPipelineState(g_psoDrop); c->DrawInstanced(4, g_set.real > 0 && g_set.spray > 0 ? n * 4 : n, 0, 0);
     if (g_fieldMs) { Bar(c, g_fieldMs, RT, D3D12_RESOURCE_STATE_RESOLVE_SOURCE); Bar(c, g_t.field, SR, D3D12_RESOURCE_STATE_RESOLVE_DEST); c->ResolveSubresource(g_t.field, 0, g_fieldMs, 0, DXGI_FORMAT_R16G16B16A16_FLOAT); Bar(c, g_t.field, D3D12_RESOURCE_STATE_RESOLVE_DEST, SR); Bar(c, g_fieldMs, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, RT); } else Bar(c, g_t.field, RT, SR);
@@ -118,8 +140,13 @@ static void Paint(CL* c, State& s) {
         int to = i & 1 ? 2 : 1, from = i ? 3 - to : 0; const float k = i > 1 ? 2.f : 1.f, way[2] = { i & 1 ? 0.f : k, i & 1 ? k : 0.f }; Bar(c, g_t.z[to], SR, RT); c->OMSetRenderTargets(1, &zh[to], FALSE, nullptr); c->ClearRenderTargetView(zh[to], far1, 0, nullptr);
         c->SetPipelineState(i ? g_psoSmooth : g_psoSmooth1); c->SetGraphicsRootDescriptorTable(4, zTab(from)); c->SetGraphicsRoot32BitConstants(1, 2, way, 13); c->DrawInstanced(3, 1, 0, 0); Bar(c, g_t.z[to], RT, SR);
     }
-    c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->OMSetRenderTargets(1, &s.sceneRt, FALSE, nullptr); c->SetPipelineState(g_psoFull); c->DrawInstanced(3, 1, 0, 0);
+    if (holo) {                                   // what lies behind the water has to be in the picture that the water is drawn over
+        Bar(c, g_t.z[2], SR, D3D12_RESOURCE_STATE_COPY_SOURCE); D3D12_TEXTURE_COPY_LOCATION a = {}, b = {}; a.pResource = g_zBuf; a.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; a.PlacedFootprint.Footprint = { DXGI_FORMAT_R32_FLOAT, rt.w, rt.h, 1, g_zRow * 4 }; b.pResource = g_t.z[2];
+        c->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); Bar(c, g_t.z[2], D3D12_RESOURCE_STATE_COPY_SOURCE, SR); Bar(c, g_zBuf, D3D12_RESOURCE_STATE_COPY_DEST, SR); Holograms(c, s, 0, true, gl); mine();
     }
+    copyScene(); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->OMSetRenderTargets(1, &s.sceneRt, FALSE, nullptr); c->SetPipelineState(g_psoFull); c->DrawInstanced(3, 1, 0, 0);
+    }
+    if (holo) { Holograms(c, s, 1, n > 0, gl); mine(); }
     // The blue glasses (tubes, domes on water tanks, the cannon's bowl). Their buffer holds one line for each glass (its middle), then all corners.
     std::vector<const GlobeShape*> shape; UINT many = 0, total = 0; for (auto& b : gl) { auto& q = GlobeMesh(b.kind); if (q.mesh.empty() || many + 1 + total + q.mesh.size() > GLASS) { shape.push_back(nullptr); continue; } shape.push_back(&q); many++; total += (UINT)q.mesh.size(); }
     if (many) {                                   // over a fresh copy of the picture, so that water behind it shows too
@@ -135,6 +162,7 @@ static void Paint(CL* c, State& s) {
         c->SetGraphicsRoot32BitConstants(1, 8, g, 4); c->SetGraphicsRoot32BitConstants(1, 1, &from, 1); c->SetGraphicsRootShaderResourceView(2, g_up[8 + u]->GetGPUVirtualAddress()); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->OMSetRenderTargets(1, &s.sceneRt, FALSE, &s.sceneDs);
         copyScene(); c->SetPipelineState(g_psoGlobe); c->DrawInstanced(total, 1, 0, 0);
     }
+    if (holo) { Holograms(c, s, 2, n > 0, gl); if (n) Bar(c, g_zBuf, SR, D3D12_RESOURCE_STATE_COPY_DEST); s.late.clear(); }
     Restore(c, s);
 }
 
@@ -144,9 +172,38 @@ static void* o_[128];
 static HRESULT STDMETHODCALLTYPE cReset(CL* c, ID3D12CommandAllocator* a, ID3D12PipelineState* p) { if (!t_in) { State& s = St(c); s = State(); s.pso = p; } return ((HRESULT(STDMETHODCALLTYPE*)(CL*, ID3D12CommandAllocator*, ID3D12PipelineState*))o_[10])(c, a, p); }
 typedef void (STDMETHODCALLTYPE* DrawF)(CL*, UINT, UINT, UINT, UINT); typedef void (STDMETHODCALLTYPE* DrawIF)(CL*, UINT, UINT, UINT, INT, UINT); typedef void (STDMETHODCALLTYPE* ExecF)(CL*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
 static void Count(CL* c) { if (t_in) return; State& s = St(c); if (!s.scene || !s.hasDs || !s.nRt || s.rt[0].ptr != s.sceneRt.ptr) return; s.draws++; if (s.rs) { std::lock_guard<std::mutex> l(g_mx); auto i = g_rsB0.find(s.rs); if (i != g_rsB0.end() && i->second >= 0 && (size_t)i->second < s.args.size() && s.args[i->second].kind == 2) s.frame = s.args[i->second].v; } }
-static void STDMETHODCALLTYPE cDraw(CL* c, UINT a, UINT b, UINT d, UINT e) { Count(c); ((DrawF)o_[12])(c, a, b, d, e); }
-static void STDMETHODCALLTYPE cDrawI(CL* c, UINT a, UINT b, UINT d, INT e, UINT f) { Count(c); ((DrawIF)o_[13])(c, a, b, d, e, f); }
-static void STDMETHODCALLTYPE cExec(CL* c, ID3D12CommandSignature* a, UINT n, ID3D12Resource* b, UINT64 o, ID3D12Resource* q, UINT64 qo) { Count(c); ((ExecF)o_[59])(c, a, n, b, o, q, qo); }
+// The see-through balls over a transformer. HD draws them with the scene, so the water, which comes last, covered them. While there is water they are held back until it is known where the water is:
+// first the parts behind it, then the water, then the parts in front.
+extern char g_holoSum[16]; extern bool g_holoKnown; extern std::string g_holoCode[2]; struct HoloPso { ID3D12PipelineState* pso; ID3D12RootSignature* rs; UINT extra; }; static std::map<ID3D12PipelineState*, HoloPso> g_holo;      // HD's pipeline -> ours, whose root signature has two more places from `extra` on
+struct Late { State s; int kind; UINT a[5]; ID3D12CommandSignature* sig; ID3D12Resource *args, *count; UINT64 at, countAt; };
+static void Again(CL* c, const Late& l) { if (l.kind == 0) ((DrawF)o_[12])(c, l.a[0], l.a[1], l.a[2], l.a[3]); else if (l.kind == 1) ((DrawIF)o_[13])(c, l.a[0], l.a[1], l.a[2], (INT)l.a[3], l.a[4]); else ((ExecF)o_[59])(c, l.sig, l.a[0], l.args, l.at, l.count, l.countAt); }
+static void Holograms(CL* c, State& s, UINT part, bool water, const std::vector<Globe>& gl) {      // t_in is set by the caller, who puts the state back
+    struct { UINT row, part, any, bowls; float bowl[4][4]; } k = { g_zRow, part, water, 0 };
+    for (auto& b : gl) if (b.kind < 2 && k.bowls < 4) { auto& q = GlobeMesh(b.kind); if (q.mesh.empty()) continue; float* o = k.bowl[k.bowls++]; const float *m = b.m, *p = q.mid; float r = 0; for (auto& v : q.mesh) r = std::max(r, (v.x - p[0]) * (v.x - p[0]) + (v.y - p[1]) * (v.y - p[1]) + (v.z - p[2]) * (v.z - p[2])); for (int i = 0; i < 3; i++) o[i] = m[i] * p[0] + m[3 + i] * p[1] + m[6 + i] * p[2] + m[9 + i]; o[3] = sqrtf(r); }
+    for (auto& p : s.late) { HoloPso h; { std::lock_guard<std::mutex> l(g_mx); auto i = g_holo.find(p->s.pso); if (i == g_holo.end()) continue; h = i->second; }
+        State v = p->s; v.pso = h.pso; v.rs = h.rs; Restore(c, v); c->SetGraphicsRootShaderResourceView(h.extra, g_zBuf->GetGPUVirtualAddress()); c->SetGraphicsRoot32BitConstants(h.extra + 1, 20, &k, 0); Again(c, *p); }
+}
+static void Flush(CL* c, State& s) {      // as HD draws them, when the water did not take care of them
+    if (s.late.empty()) return; auto L = std::move(s.late); s.late.clear(); const bool was = t_in; t_in = true;
+    for (auto& p : L) { Restore(c, p->s); Again(c, *p); }
+    Restore(c, s); t_in = was;
+}
+static bool Later(CL* c, Late l) {
+    if (t_in || g_broken || g_holo.empty()) return false; State& s = St(c); if (!s.scene || !s.hasDs || !s.nRt || s.rt[0].ptr != s.sceneRt.ptr || s.late.size() > 63) return false;
+    { std::lock_guard<std::mutex> k(g_mx); if (!g_holo.count(s.pso)) return false; } { std::lock_guard<std::mutex> k(g_dropLock); if ((!g_set.draw || g_drops.empty()) && g_globes.empty()) return false; }
+    l.s = s; l.s.late.clear(); s.late.push_back(std::make_shared<Late>(std::move(l))); static bool said; if (!said) { said = true; Log("holograms are drawn together with the water"); } return true;
+}
+// Something a held-back draw reads is about to change: draw it now, as HD would have.
+static bool Touches(State& s, UINT n, const D3D12_RESOURCE_BARRIER* b) {
+    ID3D12Resource* depth = nullptr; { std::lock_guard<std::mutex> l(g_mx); auto i = g_dsv.find(s.sceneDs.ptr); if (i != g_dsv.end()) depth = i->second.res; }
+    for (UINT i = 0; i < n; i++) if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) { ID3D12Resource* r = b[i].Transition.pResource; if (!r) continue; if (r == depth || r == s.scene) return true; D3D12_RESOURCE_DESC d = r->GetDesc(); if (d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) continue; const UINT64 a = r->GetGPUVirtualAddress();
+        for (auto& l : s.late) { if (r == l->args || r == l->count || (l->s.hasIb && l->s.ib.BufferLocation - a < d.Width)) return true; for (int k = 0; k < 8; k++) if (l->s.vbSet >> k & 1 && l->s.vb[k].BufferLocation - a < d.Width) return true; for (auto& g : l->s.args) if (g.kind >= 2 && g.kind <= 4 && g.v - a < d.Width) return true; } }
+    return false;
+}
+static HRESULT STDMETHODCALLTYPE cClose(CL* c) { if (!t_in) Flush(c, St(c)); return ((HRESULT(STDMETHODCALLTYPE*)(CL*))o_[9])(c); }
+static void STDMETHODCALLTYPE cDraw(CL* c, UINT a, UINT b, UINT d, UINT e) { Count(c); if (Later(c, { {}, 0, { a, b, d, e } })) return; ((DrawF)o_[12])(c, a, b, d, e); }
+static void STDMETHODCALLTYPE cDrawI(CL* c, UINT a, UINT b, UINT d, INT e, UINT f) { Count(c); if (Later(c, { {}, 1, { a, b, d, (UINT)e, f } })) return; ((DrawIF)o_[13])(c, a, b, d, e, f); }
+static void STDMETHODCALLTYPE cExec(CL* c, ID3D12CommandSignature* a, UINT n, ID3D12Resource* b, UINT64 o, ID3D12Resource* q, UINT64 qo) { Count(c); if (Later(c, { {}, 2, { n }, a, b, q, o, qo })) return; ((ExecF)o_[59])(c, a, n, b, o, q, qo); }
 #define HOOK(NAME, N, SIG, CALL, BODY) typedef void (STDMETHODCALLTYPE* F##NAME) SIG; static void STDMETHODCALLTYPE NAME SIG { if (!t_in) { State& s = St(c); BODY } ((F##NAME)o_[N]) CALL; }
 HOOK(cTopo, 20, (CL* c, D3D12_PRIMITIVE_TOPOLOGY t), (c, t), s.topo = t;)
 HOOK(cVp, 21, (CL* c, UINT n, const D3D12_VIEWPORT* v), (c, n, v), s.nVp = std::min(n, 8u); memcpy(s.vp, v, s.nVp * sizeof *v);)
@@ -174,7 +231,8 @@ static void STDMETHODCALLTYPE cBar(CL* c, UINT n, const D3D12_RESOURCE_BARRIER* 
     if (!t_in && !g_broken) { State& s = St(c); if (s.scene && s.draws) for (UINT i = 0; i < n; i++) if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && b[i].Transition.pResource == s.scene && b[i].Transition.StateBefore & D3D12_RESOURCE_STATE_RENDER_TARGET) {
         bool wet; { std::lock_guard<std::mutex> l(g_dropLock); wet = !g_worldName.empty(); }
         if (wet && g_logged < 12) { g_logged++; Log("scene image done after %u draws, next use %x, camera block %s", s.draws, b[i].Transition.StateAfter, s.frame ? "found" : g_bigCbv ? "by size" : "missing"); }
-        t_in = true; Paint(c, s); t_in = false; s.draws = 0; break; } }
+        t_in = true; Paint(c, s); t_in = false; Flush(c, s); s.draws = 0; break; }
+        if (!s.late.empty() && Touches(s, n, b)) { static bool said; if (!said) { said = true; Log("a hologram could not wait for the water"); } Flush(c, s); } }
     ((BarF)o_[26])(c, n, b);
 }
 static void STDMETHODCALLTYPE cClearD(CL* c, D3D12_CPU_DESCRIPTOR_HANDLE h, D3D12_CLEAR_FLAGS f, FLOAT d, UINT8 st, UINT n, const D3D12_RECT* r) { if (!t_in && f & D3D12_CLEAR_FLAG_DEPTH && St(c).sceneDs.ptr == h.ptr) g_reversed = d < 0.5f; ((ClrF)o_[47])(c, h, f, d, st, n, r); }
@@ -182,7 +240,7 @@ static void PatchList(IUnknown* u) {
     CL* c = nullptr; if (!u || FAILED(u->QueryInterface(IID_PPV_ARGS(&c)))) return; std::lock_guard<std::mutex> l(g_vtLock); void** v = *(void***)c;
     if (c->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && !g_vtCl.count(v)) {
         if (!g_vtCl.empty()) { if (o_[12] != v[12] && v[12] != (void*)cDraw) Log("a second kind of command list appeared; it is left alone"); c->Release(); return; }
-        g_vtCl.insert(v); struct { int n; void* f; } h[] = { { 10, (void*)cReset }, { 12, (void*)cDraw }, { 13, (void*)cDrawI }, { 20, (void*)cTopo }, { 21, (void*)cVp }, { 22, (void*)cSc }, { 23, (void*)cBf }, { 24, (void*)cSr }, { 25, (void*)cPso }, { 26, (void*)cBar }, { 28, (void*)cHeap }, { 30, (void*)cRs }, { 32, (void*)cTab }, { 34, (void*)cC1 }, { 36, (void*)cCn }, { 38, (void*)cCbv }, { 40, (void*)cSrv }, { 42, (void*)cUav }, { 43, (void*)cIb }, { 44, (void*)cVb }, { 46, (void*)cRt }, { 47, (void*)cClearD }, { 59, (void*)cExec } };
+        g_vtCl.insert(v); struct { int n; void* f; } h[] = { { 9, (void*)cClose }, { 10, (void*)cReset }, { 12, (void*)cDraw }, { 13, (void*)cDrawI }, { 20, (void*)cTopo }, { 21, (void*)cVp }, { 22, (void*)cSc }, { 23, (void*)cBf }, { 24, (void*)cSr }, { 25, (void*)cPso }, { 26, (void*)cBar }, { 28, (void*)cHeap }, { 30, (void*)cRs }, { 32, (void*)cTab }, { 34, (void*)cC1 }, { 36, (void*)cCn }, { 38, (void*)cCbv }, { 40, (void*)cSrv }, { 42, (void*)cUav }, { 43, (void*)cIb }, { 44, (void*)cVb }, { 46, (void*)cRt }, { 47, (void*)cClearD }, { 59, (void*)cExec } };
         for (auto& x : h) o_[x.n] = v[x.n]; for (auto& x : h) PatchSlot(v + x.n, x.f); Log("command list hooked");
     }
     c->Release();
@@ -194,10 +252,28 @@ typedef void (STDMETHODCALLTYPE* MkRtv)(ID3D12Device*, ID3D12Resource*, const D3
 static MkList o_mkList; static MkList1 o_mkList1; static MkRs o_mkRs; static MkCbv o_mkCbv; static MkRtv o_mkRtv; static MkDsv o_mkDsv;
 static HRESULT STDMETHODCALLTYPE dList(ID3D12Device* d, UINT n, D3D12_COMMAND_LIST_TYPE t, ID3D12CommandAllocator* a, ID3D12PipelineState* p, REFIID r, void** o) { HRESULT h = o_mkList(d, n, t, a, p, r, o); if (SUCCEEDED(h) && o) PatchList((IUnknown*)*o); return h; }
 static HRESULT STDMETHODCALLTYPE dList1(ID3D12Device* d, UINT n, D3D12_COMMAND_LIST_TYPE t, D3D12_COMMAND_LIST_FLAGS f, REFIID r, void** o) { HRESULT h = o_mkList1(d, n, t, f, r, o); if (SUCCEEDED(h) && o) PatchList((IUnknown*)*o); return h; }
+static std::unordered_map<void*, std::string> g_rsText;
+// HD's root signature with two more places at the end: how far the water is, and 20 numbers.
+static ID3D12RootSignature* Wider(ID3D12RootSignature* of, UINT* extra) {
+    std::string b; { std::lock_guard<std::mutex> l(g_mx); auto i = g_rsText.find(of); if (i == g_rsText.end()) return nullptr; b = i->second; } HMODULE d3d = GetModuleHandleA("d3d12.dll"); auto mk = (PFN_D3D12_CREATE_VERSIONED_ROOT_SIGNATURE_DESERIALIZER)GetProcAddress(d3d, "D3D12CreateVersionedRootSignatureDeserializer"); auto ser = (PFN_D3D12_SERIALIZE_VERSIONED_ROOT_SIGNATURE)GetProcAddress(d3d, "D3D12SerializeVersionedRootSignature");
+    ID3D12VersionedRootSignatureDeserializer* z = nullptr; const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* q = nullptr; ID3D12RootSignature* r = nullptr; if (!mk || !ser || FAILED(mk(b.data(), b.size(), IID_PPV_ARGS(&z)))) return nullptr;
+    if (SUCCEEDED(z->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &q))) {
+        D3D12_VERSIONED_ROOT_SIGNATURE_DESC d = *q; std::vector<D3D12_ROOT_PARAMETER1> p(d.Desc_1_1.pParameters, d.Desc_1_1.pParameters + d.Desc_1_1.NumParameters); *extra = (UINT)p.size(); D3D12_ROOT_PARAMETER1 x = {}; x.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL; x.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; x.Descriptor = { 0, 77, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE }; p.push_back(x);
+        x = {}; x.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL; x.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; x.Constants = { 0, 77, 20 }; p.push_back(x); d.Desc_1_1.NumParameters = (UINT)p.size(); d.Desc_1_1.pParameters = p.data(); d.Desc_1_1.Flags &= ~D3D12_ROOT_SIGNATURE_FLAG_DENY_PIXEL_SHADER_ROOT_ACCESS;
+        ID3DBlob *o = nullptr, *e = nullptr; if (SUCCEEDED(ser(&d, &o, &e))) { g_dev->CreateRootSignature(0, o->GetBufferPointer(), o->GetBufferSize(), IID_PPV_ARGS(&r)); o->Release(); } else Log("hologram: no room in HD's root signature (%s)", e ? (const char*)e->GetBufferPointer() : "?"); if (e) e->Release();
+    }
+    z->Release(); return r;
+}
 static HRESULT STDMETHODCALLTYPE dRs(ID3D12Device* d, UINT n, const void* b, SIZE_T len, REFIID r, void** o) {
     HRESULT h = o_mkRs(d, n, b, len, r, o); if (FAILED(h) || !o) return h; int at = -1; auto mk = (PFN_D3D12_CREATE_VERSIONED_ROOT_SIGNATURE_DESERIALIZER)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12CreateVersionedRootSignatureDeserializer"); ID3D12VersionedRootSignatureDeserializer* z = nullptr; const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* q = nullptr;
     if (mk && SUCCEEDED(mk(b, len, IID_PPV_ARGS(&z)))) { if (SUCCEEDED(z->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &q))) for (UINT i = 0; i < q->Desc_1_1.NumParameters; i++) { auto& p = q->Desc_1_1.pParameters[i]; if (p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_CBV && p.Descriptor.ShaderRegister == 0 && p.Descriptor.RegisterSpace == 0) at = (int)i; } z->Release(); }
-    std::lock_guard<std::mutex> l(g_mx); g_rsB0[*o] = at; return h;
+    std::lock_guard<std::mutex> l(g_mx); g_rsB0[*o] = at; if (!t_in) g_rsText[*o].assign((const char*)b, len); return h;
+}
+typedef HRESULT(STDMETHODCALLTYPE* MkPso)(ID3D12Device*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**); static MkPso o_mkPso;
+static HRESULT STDMETHODCALLTYPE dPso(ID3D12Device* d, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* q, REFIID r, void** o) {
+    HRESULT h = o_mkPso(d, q, r, o); if (t_in || FAILED(h) || !o || !*o || !q || !g_holoKnown) return h; auto& z = q->DepthStencilState; const bool holo = q->PS.BytecodeLength > 20 && !memcmp((const char*)q->PS.pShaderBytecode + 4, g_holoSum, 16) && q->BlendState.RenderTarget[0].BlendEnable && (!z.DepthEnable || z.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ZERO);
+    HoloPso m = {}; if (holo && !g_holoCode[0].empty() && !g_holoCode[1].empty()) { const bool was = t_in; t_in = true; if ((m.rs = Wider(q->pRootSignature, &m.extra))) { auto w = *q; w.pRootSignature = m.rs; w.VS = { g_holoCode[0].data(), g_holoCode[0].size() }; w.PS = { g_holoCode[1].data(), g_holoCode[1].size() }; w.CachedPSO = {}; HRESULT e = o_mkPso(d, &w, IID_PPV_ARGS(&m.pso)); if (FAILED(e)) { m.pso = nullptr; Log("hologram pipeline failed (%08lx)", e); } } t_in = was; if (m.pso) Log("hologram pipeline ready"); }
+    std::lock_guard<std::mutex> l(g_mx); if (m.pso) g_holo[(ID3D12PipelineState*)*o] = m; else g_holo.erase((ID3D12PipelineState*)*o); return h;
 }
 static void STDMETHODCALLTYPE dCbv(ID3D12Device* d, const D3D12_CONSTANT_BUFFER_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE h) { if (v && v->SizeInBytes == 1024) { static std::set<UINT64> seen; std::lock_guard<std::mutex> l(g_mx); if (seen.size() < 8 && seen.insert(v->BufferLocation).second) Log("camera block candidate %llx", (unsigned long long)v->BufferLocation); g_bigCbv = v->BufferLocation; } o_mkCbv(d, v, h); }
 static void Remember(std::unordered_map<SIZE_T, View>& m, ID3D12Resource* r, DXGI_FORMAT f, SIZE_T h) { std::lock_guard<std::mutex> l(g_mx); if (!r) { m.erase(h); return; } D3D12_RESOURCE_DESC x = r->GetDesc(); m[h] = { r, f != DXGI_FORMAT_UNKNOWN ? f : x.Format, (UINT)x.Width, x.Height, x.SampleDesc.Count, x.SampleDesc.Count > 1 }; }
@@ -206,7 +282,7 @@ static void STDMETHODCALLTYPE dDsv(ID3D12Device* d, ID3D12Resource* r, const D3D
 static PFN_D3D12_CREATE_DEVICE o_create;
 extern "C" __declspec(dllexport) HRESULT WINAPI Water_D3D12CreateDevice(IUnknown* a, D3D_FEATURE_LEVEL f, REFIID r, void** o) {
     if (!o_create) o_create = (PFN_D3D12_CREATE_DEVICE)GetProcAddress(LoadLibraryA("d3d12.dll"), "D3D12CreateDevice"); HRESULT h = o_create(a, f, r, o); if (FAILED(h) || !o || !*o || g_dev) return h; ID3D12Device* d = nullptr; if (FAILED(((IUnknown*)*o)->QueryInterface(IID_PPV_ARGS(&d)))) return h;
-    g_dev = d; void** v = *(void***)d; o_mkList = (MkList)PatchSlot(v + 12, (void*)dList); o_mkRs = (MkRs)PatchSlot(v + 16, (void*)dRs); o_mkCbv = (MkCbv)PatchSlot(v + 17, (void*)dCbv); o_mkRtv = (MkRtv)PatchSlot(v + 20, (void*)dRtv); o_mkDsv = (MkDsv)PatchSlot(v + 21, (void*)dDsv);
+    g_dev = d; void** v = *(void***)d; o_mkPso = (MkPso)PatchSlot(v + 10, (void*)dPso); o_mkList = (MkList)PatchSlot(v + 12, (void*)dList); o_mkRs = (MkRs)PatchSlot(v + 16, (void*)dRs); o_mkCbv = (MkCbv)PatchSlot(v + 17, (void*)dCbv); o_mkRtv = (MkRtv)PatchSlot(v + 20, (void*)dRtv); o_mkDsv = (MkDsv)PatchSlot(v + 21, (void*)dDsv);
     ID3D12Device4* d4 = nullptr; if (SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&d4)))) { void** w = *(void***)d4; o_mkList1 = (MkList1)PatchSlot(w + 51, (void*)dList1); d4->Release(); }
     Log("Direct3D 12 device hooked"); d->Release(); return h;                          // the vtable belongs to d3d12.dll and outlives the device
 }

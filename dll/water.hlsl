@@ -20,9 +20,10 @@ float3 Fogged(float3 c, float3 place) {      // c: as the scene holds it, a thir
     const float3 eye = float3(0.299, 0.587, 0.114); float3 sky = pow(SkyAt(to / far), 4) * sky_tint.rgb; sky = lerp(sky, dot(sky, eye), 0.25);
     return lerp(lerp(c, dot(c, eye), fog), sky * 1.2 * 0.33333, fog);
 }
-struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 vel : TEXCOORD1; float foam : TEXCOORD2; float fade : TEXCOORD3; float z : TEXCOORD4; };
+struct V { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float2 vel : TEXCOORD1; float foam : TEXCOORD2; float fade : TEXCOORD3; float z : TEXCOORD4; float flat : TEXCOORD5; };
 V vs_drop(uint v : SV_VertexID, uint i : SV_InstanceID) {
-    uint n = (uint)many, copy = i / n; Drop d = drops[SKY + i % n]; V o; float gun = fmod(d.density, 2); float3 p = d.pos + d.vel * ahead;
+    uint n = (uint)many, copy = i / n; Drop d = drops[SKY + i % n]; uint pack = (uint)(d.life * 0.5); d.life -= pack * 2.0; float flat = (pack & 31) / 31.0, wide = 0.08 + (pack >> 5) * 0.01;      // setting "puddle": how much this drop is part of a thin sheet on a floor, and how wide it is drawn then (Puddles in render.cpp)
+    V o; float gun = fmod(d.density, 2); float3 p = d.pos + d.vel * ahead;
     float3 c = mul(float4(p, 1), view_mtx).xyz, w = mul(float4(d.vel, 0), view_mtx).xyz;
     float s = length(w.xy); float2 ax = s > 0.3 ? w.xy / s : float2(1, 0);
     float2 uv = float2(v & 1, v >> 1) * 2 - 1; float r = drop_size * (gun > 0.5 ? 0.6 : 1);      // a cannon jet was half as wide as the tank water in 2007
@@ -33,16 +34,18 @@ V vs_drop(uint v : SV_VertexID, uint i : SV_InstanceID) {
     }
     float l = r + min(s * 0.012, r * 1.2);
     float2 q = uv.x * l * ax + uv.y * r * float2(-ax.y, ax.x);
-    o.pos = mul(float4(c.xy + q, c.z - r * 0.4, 1), proj_mtx); o.uv = uv; o.vel = w.xy; o.z = c.z;
-    o.foam = saturate((length(d.vel) - 3.5) / 8); o.foam = gun > 0.5 ? 0.4 + 0.6 * o.foam : 0.3 * o.foam; o.fade = saturate(d.life * 2.5);
+    float3 at = float3(c.xy + q, c.z - r * 0.4); o.z = c.z; o.flat = copy > 0 ? 0 : flat;
+    if (o.flat > 0) { float3 lie = c + mul(float4(uv.x, 0, uv.y, 0), view_mtx).xyz * wide; at = lerp(at, lie - normalize(lie) * 0.03, flat); o.z = lerp(c.z, lie.z, flat); }      // lies flat on the floor and reaches its neighbours
+    o.pos = mul(float4(at, 1), proj_mtx); o.uv = uv; o.vel = w.xy;
+    o.foam = saturate((length(d.vel) - 3.5) / 8); o.foam = gun > 0.5 ? 0.4 + 0.6 * o.foam : 0.3 * o.foam; o.foam = lerp(o.foam, min(o.foam, 0.35), o.flat); o.fade = saturate(d.life * 2.5);
     if (copy > 0) { o.pos = mul(float4(c.xy + uv.x * (r + min(s * 0.004, r * 2)) * ax + uv.y * r * float2(-ax.y, ax.x), c.z, 1), proj_mtx); o.foam = 0.5; o.z = c.z + drop_size * 0.4; }
     if (c.z < 0.15) o.pos = float4(0, 0, -1, 1);
     return o;
 }
 struct Two { float z : SV_TARGET0; float4 f : SV_TARGET1; };
 Two ps_drop(V i) {                              // target 0 keeps the nearest value, target 1 adds up
-    float q = dot(i.uv, i.uv); if (q > 1) discard; float k = (1 - q) * (1 - q) * i.fade; Two o;
-    o.z = i.z - drop_size * 0.8 * sqrt(1 - q) * i.fade; o.f = float4(i.vel * k, i.foam * k, k); return o;
+    float q = dot(i.uv, i.uv); if (q > 1) discard; float k = (1 - q) * lerp(1 - q, 0.2, i.flat) * i.fade; Two o;
+    o.z = i.z - drop_size * lerp(0.8, 0.12, i.flat) * sqrt(1 - q) * i.fade; o.f = float4(i.vel * k, i.foam * k, k); return o;
 }
 Texture2D<float4> field : register(t1); Texture2D<float4> scene : register(t2); SamplerState smp : register(s0);
 #ifdef MSAA
