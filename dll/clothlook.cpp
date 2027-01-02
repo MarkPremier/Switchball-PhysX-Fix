@@ -71,7 +71,8 @@ void Dress(Msg& m) {
     Look& l = g_looks[m.id]; if (l.ni != m.ni || m.n < l.n0) { l = Look(); First(l, m); } bool room = g_room.count(m.id) != 0;
     for (unsigned i = 0; i < m.n; i++) { V3 p = i < l.n0 ? l.pos[i] : m.pos[i]; m.uv[i] = { p.x * 2, p.z * 2 }; }
     for (unsigned i = 0; i < m.ni; i++) if (m.idx[i] >= l.n0 && m.idx[i] < m.n) { V3 p = l.pos[l.idx[i]]; m.uv[m.idx[i]] = { p.x * 2, p.z * 2 }; }      // a new point keeps the texture of the point it was torn from
-    m.hasUv = m.n; if (!room) return; unsigned n0 = m.n, ni0 = m.ni; if (g_set.fray > 0 && m.n > l.n0) Fray(m, l); m.hasUv = m.n;
+    if (g_set.cloth <= 0) for (unsigned t = 0; t + 2 < m.ni; t += 3) if (m.idx[t] >= l.n0 || m.idx[t + 1] >= l.n0 || m.idx[t + 2] >= l.n0) m.idx[t + 1] = m.idx[t + 2] = m.idx[t];      // the 2007 style: triangles at a tear are not drawn, which leaves the straight-edged gaps of its videos
+    m.hasUv = m.n; if (!room) return; unsigned n0 = m.n, ni0 = m.ni; if (g_set.fray > 0 && g_set.cloth > 0 && m.n > l.n0) Fray(m, l); m.hasUv = m.n;
     if (m.ni != ni0 && !l.torn) { l.torn = 1; Log("cloth picture %u: torn edges drawn finer, %u points and %u triangles for %u and %u", m.id, m.n, m.ni / 3, n0, ni0 / 3); }
     memset(m.idx + m.ni, 0, (8192 - m.ni) * 2); m.ni = MAXI;   // the renderer always draws its whole list: the rest must be empty triangles
 }

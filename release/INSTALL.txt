@@ -1,4 +1,4 @@
-SWITCHBALL PHYSX MOD 0.9.5
+SWITCHBALL PHYSX MOD 0.9.6
 The PhysX card levels of Switchball (2007) in Switchball HD
 
 YOU NEED
@@ -21,8 +21,9 @@ PLAY
   tile is the last one in the row. These levels do not count towards times,
   medals or leaderboards.
 
-  The game's settings page has two more rows. "PhysX Water" switches between
-  a realistic look and the look of 2007. "Ball Physics" switches between
+  The game's settings page has three more rows. "PhysX Water" switches between
+  a realistic look and the look of 2007. "PhysX Cloth" does the same for cloth
+  that tears under the Metalball. "Ball Physics" switches between
   HD's ball and the one of 2007, which is a little heavier and grips better.
   Best times made with the 2007 ball are not sent to the online tables.
 

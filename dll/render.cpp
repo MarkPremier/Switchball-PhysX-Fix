@@ -16,6 +16,9 @@
 #include "out/ps_full.h"
 #include "out/vs_globe.h"
 #include "out/ps_globe.h"
+#include "out/vs_drop07.h"
+#include "out/ps_drop07.h"
+#include "out/ps_full07.h"
 typedef ID3D12GraphicsCommandList CL;
 struct View { ID3D12Resource* res; DXGI_FORMAT fmt; UINT w, h, samples; bool ms; };
 static std::mutex g_mx; static std::unordered_map<SIZE_T, View> g_rtv, g_dsv; static std::unordered_map<void*, int> g_rsB0;  // root signature -> index of its b0 root CBV
@@ -36,7 +39,7 @@ static State& St(void* c) { static thread_local void* lc; static thread_local St
 struct Target { ID3D12Resource *field = nullptr, *copy = nullptr, *z[3] = {};          // z: nearest drop, then two for smoothing back and forth
     UINT w = 0, h = 0, samples = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN, dfmt = DXGI_FORMAT_UNKNOWN; };
 static Target g_t; static ID3D12Resource *g_fieldMs, *g_zBuf; static UINT g_zRow; /* how far the water is at each pixel, for the holograms */ static ID3D12DescriptorHeap *g_srvHeap, *g_rtvHeap; static ID3D12RootSignature* g_rs; static ID3D12PipelineState *g_psoDrop, *g_psoFull, *g_psoSmooth, *g_psoSmooth1;
-static ID3D12PipelineState *g_psoGlobe; static ID3D12Resource* g_up[16]; static Drop* g_upPtr[16];      // the second eight hold the glass bowls
+static ID3D12PipelineState *g_psoGlobe, *g_psoDrop07, *g_psoFull07; static ID3D12Resource *g_pic[2], *g_picUp; static bool g_picSent; static ID3D12Resource* g_up[16]; static Drop* g_upPtr[16];      // the second eight hold the glass bowls
 static UINT g_upAt; static const UINT MAXD = 16384, GLASS = 65536, SKY = 6144;      // places in each buffer: the sky picture for the fog (water.hlsl has the same number), then room for MAXD drops (first eight) or GLASS corners
  static LARGE_INTEGER g_freq;
 extern LARGE_INTEGER g_dropTime;
@@ -45,22 +48,48 @@ static ID3D12Resource* Tex(UINT w, UINT h, DXGI_FORMAT f, UINT samples, D3D12_RE
     D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d = {}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = f; d.SampleDesc.Count = samples; d.Flags = fl;
     D3D12_CLEAR_VALUE cv = {}; cv.Format = f; if (f == DXGI_FORMAT_R32_FLOAT) cv.Color[0] = 1e6f; ID3D12Resource* r = nullptr; HRESULT hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, st, fl & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET ? &cv : nullptr, IID_PPV_ARGS(&r)); if (FAILED(hr)) Fail("texture", hr); return r;
 }
+// The two pictures behind the 2007 look: the crinkled drop and the glow it mirrors. They come from the player's own 2007 data (the installer puts them in physx_water); without them, something alike is worked out.
+static std::vector<BYTE> Picture07(const char* name, int size) {      // blue, green, red, alpha
+    std::vector<BYTE> b(size * size * 4); BYTE h[128] = {}; FILE* f = _fsopen((g_dir + name).c_str(), "rb", _SH_DENYNO); bool ok = f && fread(h, 1, 128, f) == 128 && !memcmp(h, "DDS ", 4) && *(int*)(h + 12) == size && *(int*)(h + 16) == size && *(int*)(h + 88) == 32 && *(UINT*)(h + 92) == 0xff0000 && fread(b.data(), 1, b.size(), f) == b.size(); if (f) fclose(f);
+    if (ok) return b; Log("%s is missing or unknown; the 2007 water look uses a stand-in", name); const bool drop = size == 64; std::vector<float> n(size * size); unsigned r = 7; for (float& v : n) { r = r * 1103515245 + 12345; v = ((r >> 16) & 1023) / 511.5f - 1; }
+    auto at = [&](int x, int y) { float t = 0, w = 0; for (int j = -5; j <= 5; j++) for (int i = -5; i <= 5; i++) { float g = exp(-(i * i + j * j) / 4.0f); t += g * n[((y + j) & 63) * size + ((x + i) & 63)]; w += g * g; } return t / sqrtf(w); };
+    for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) { float u = (x + .5f) / size - .5f, v = (y + .5f) / size - .5f; BYTE* q = &b[(y * size + x) * 4]; auto put = [](float k) { return (BYTE)(std::min(1.f, std::max(0.f, k)) * 255 + .5f); };
+        if (drop) { float k = std::min(1.f, std::max(0.f, (0.47f - sqrtf(u * u + v * v)) * 12)) * 0.2f; q[3] = put(.5f + k * (at(x + 1, y) - at(x - 1, y))); q[1] = put(.5f + k * (at(x, y + 1) - at(x, y - 1))); continue; }
+        float g = exp(-(u * u + v * v) * 16), s = exp(-((u - .15f) * (u - .15f) + (v + .25f) * (v + .25f)) * 700) * .7f; q[2] = put(.22f + .08f * g + s); q[1] = put(.16f + .34f * g + s); q[0] = put(.41f + .59f * g + s); }
+    return b;
+}
+static bool Pictures07() {
+    std::vector<BYTE> all; const int size[2] = { 64, 256 }; const char* name[2] = { "waterdrop.dds", "waterglow.dds" }; HRESULT hr;
+    for (int k = 0; k < 2; k++) {
+        D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d = {}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = d.Height = size[k]; d.DepthOrArraySize = 1; d.MipLevels = k ? 1 : 7; d.Format = k ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R16G16_UNORM; d.SampleDesc.Count = 1;
+        if (FAILED(hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_pic[k])))) return Fail("2007 picture", hr);
+        auto b = Picture07(name[k], size[k]); if (k) { all.insert(all.end(), b.begin(), b.end()); continue; }
+        std::vector<float> m(64 * 64 * 2); for (int i = 0; i < 64 * 64; i++) { m[i * 2] = b[i * 4 + 3] / 255.f; m[i * 2 + 1] = b[i * 4 + 1] / 255.f; }      // across is in the alpha, down in the green
+        for (int z = 64; z; z /= 2) { all.resize((all.size() + 511) / 512 * 512); size_t at = all.size(); all.resize(at + 256 * z); for (int y = 0; y < z; y++) for (int x = 0; x < z * 2; x++) ((USHORT*)&all[at + 256 * y])[x] = (USHORT)(m[y * z * 2 + x] * 65535 + .5f);
+            std::vector<float> h(std::max(1, z / 2 * z / 2) * 2); for (int y = 0; y < z / 2; y++) for (int x = 0; x < z / 2; x++) for (int q = 0; q < 2; q++) h[(y * (z / 2) + x) * 2 + q] = (m[(y * 2 * z + x * 2) * 2 + q] + m[(y * 2 * z + x * 2 + 1) * 2 + q] + m[((y * 2 + 1) * z + x * 2) * 2 + q] + m[((y * 2 + 1) * z + x * 2 + 1) * 2 + q]) / 4; m = h; }
+        all.resize((all.size() + 511) / 512 * 512);
+    }
+    D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_UPLOAD; D3D12_RESOURCE_DESC r = {}; r.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; r.Width = all.size(); r.Height = 1; r.DepthOrArraySize = 1; r.MipLevels = 1; r.SampleDesc.Count = 1; r.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; void* to;
+    if (FAILED(hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &r, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_picUp)))) return Fail("2007 picture buffer", hr); if (FAILED(hr = g_picUp->Map(0, nullptr, &to))) return Fail("2007 picture map", hr); memcpy(to, all.data(), all.size()); g_picUp->Unmap(0, nullptr); return true;
+}
 static DXGI_FORMAT DepthFormat(DXGI_FORMAT f) { switch (f) { case DXGI_FORMAT_R32_TYPELESS: return DXGI_FORMAT_D32_FLOAT; case DXGI_FORMAT_R24G8_TYPELESS: return DXGI_FORMAT_D24_UNORM_S8_UINT; case DXGI_FORMAT_R32G8X24_TYPELESS: return DXGI_FORMAT_D32_FLOAT_S8X24_UINT; case DXGI_FORMAT_R16_TYPELESS: return DXGI_FORMAT_D16_UNORM; default: return f; } }
 static bool Prepare(const View& rt, const View& ds) {
     const DXGI_FORMAT FF = DXGI_FORMAT_R16G16B16A16_FLOAT; DXGI_FORMAT df = DepthFormat(ds.fmt); HRESULT hr;
     if (!g_rs) {
         QueryPerformanceFrequency(&g_freq);
-        D3D12_DESCRIPTOR_RANGE rg = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 1, 0, 0 }, rz = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 }; D3D12_ROOT_PARAMETER p[5] = {};
+        D3D12_DESCRIPTOR_RANGE rg = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 1, 0, 0 }, rz = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0 }, rp = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 4, 0, 0 }; D3D12_ROOT_PARAMETER p[6] = {};
         p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[1].Constants.ShaderRegister = 1; p[1].Constants.Num32BitValues = 20;
-        p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[3].DescriptorTable.NumDescriptorRanges = 1; p[3].DescriptorTable.pDescriptorRanges = &rg; p[4] = p[3]; p[4].DescriptorTable.pDescriptorRanges = &rz;
-        D3D12_STATIC_SAMPLER_DESC s = {}; s.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = 1; s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_ROOT_SIGNATURE_DESC d = { 5, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE }; ID3DBlob *b = nullptr, *e = nullptr;
+        p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; p[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[3].DescriptorTable.NumDescriptorRanges = 1; p[3].DescriptorTable.pDescriptorRanges = &rg; p[4] = p[3]; p[4].DescriptorTable.pDescriptorRanges = &rz; p[5] = p[3]; p[5].DescriptorTable.pDescriptorRanges = &rp;
+        D3D12_STATIC_SAMPLER_DESC ss[2] = {}; auto& s = ss[0]; s.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = 1; s.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        ss[1] = s; ss[1].ShaderRegister = 1; ss[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; ss[1].AddressU = ss[1].AddressV = ss[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP; ss[1].MaxLOD = 16;
+        D3D12_ROOT_SIGNATURE_DESC d = { 6, p, 2, ss, D3D12_ROOT_SIGNATURE_FLAG_NONE }; ID3DBlob *b = nullptr, *e = nullptr;
         auto ser = (PFN_D3D12_SERIALIZE_ROOT_SIGNATURE)GetProcAddress(GetModuleHandleA("d3d12.dll"), "D3D12SerializeRootSignature"); if (!ser || FAILED(hr = ser(&d, D3D_ROOT_SIGNATURE_VERSION_1, &b, &e))) return Fail("root signature", E_FAIL);
         hr = g_dev->CreateRootSignature(0, b->GetBufferPointer(), b->GetBufferSize(), IID_PPV_ARGS(&g_rs)); b->Release(); if (FAILED(hr)) return Fail("root signature", hr);
-        D3D12_DESCRIPTOR_HEAP_DESC h = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 160, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 }; if (FAILED(hr = g_dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&g_srvHeap)))) return Fail("heap", hr);
+        D3D12_DESCRIPTOR_HEAP_DESC h = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32 * 7, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 }; if (FAILED(hr = g_dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&g_srvHeap)))) return Fail("heap", hr);
         h = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 }; if (FAILED(hr = g_dev->CreateDescriptorHeap(&h, IID_PPV_ARGS(&g_rtvHeap)))) return Fail("heap", hr);
         for (int i = 0; i < 16; i++) { D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_UPLOAD; D3D12_RESOURCE_DESC r = {}; r.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; r.Width = ((i < 8 ? MAXD : GLASS) + SKY) * sizeof(Drop); r.Height = 1; r.DepthOrArraySize = 1; r.MipLevels = 1; r.SampleDesc.Count = 1; r.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
             if (FAILED(hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &r, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_up[i])))) return Fail("upload buffer", hr); D3D12_RANGE none = { 0, 0 }; if (FAILED(hr = g_up[i]->Map(0, &none, (void**)&g_upPtr[i]))) return Fail("map", hr); }
+        if (!Pictures07()) return false;
     }
     if (g_t.w == rt.w && g_t.h == rt.h && g_t.samples == rt.samples && g_t.fmt == rt.fmt && g_t.dfmt == df) return true;
     // Old size: the GPU may still use these, so they are let go of but not freed (a handful of times per session at most).
@@ -69,19 +98,21 @@ static bool Prepare(const View& rt, const View& ds) {
     if (rt.samples > 1 && !(g_fieldMs = Tex(rt.w, rt.h, FF, rt.samples, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET))) return false;
     for (int i = 0; i < 3; i++) if (!(g_t.z[i] = Tex(rt.w, rt.h, DXGI_FORMAT_R32_FLOAT, i ? 1 : rt.samples, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))) return false;
     { g_zRow = (rt.w * 4 + 255) / 256 * 64; D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC r = {}; r.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; r.Width = (UINT64)g_zRow * 4 * rt.h; r.Height = 1; r.DepthOrArraySize = 1; r.MipLevels = 1; r.SampleDesc.Count = 1; r.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; if (FAILED(hr = g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &r, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_zBuf)))) return Fail("depth buffer", hr); }
-    static UINT slot; slot = (slot + 1) % 32; UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); D3D12_CPU_DESCRIPTOR_HANDLE c = g_srvHeap->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)slot * 5 * inc;
-    g_dev->CreateShaderResourceView(g_t.field, nullptr, c); c.ptr += inc; g_dev->CreateShaderResourceView(g_t.copy, nullptr, c); for (auto* z : g_t.z) { c.ptr += inc; g_dev->CreateShaderResourceView(z, nullptr, c); } g_upAt = slot << 8 | (g_upAt & 7);
+    static UINT slot; slot = (slot + 1) % 32; UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); D3D12_CPU_DESCRIPTOR_HANDLE c = g_srvHeap->GetCPUDescriptorHandleForHeapStart(); c.ptr += (SIZE_T)slot * 7 * inc;
+    g_dev->CreateShaderResourceView(g_t.field, nullptr, c); c.ptr += inc; g_dev->CreateShaderResourceView(g_t.copy, nullptr, c); for (auto* z : g_t.z) { c.ptr += inc; g_dev->CreateShaderResourceView(z, nullptr, c); } for (auto* z : g_pic) { c.ptr += inc; g_dev->CreateShaderResourceView(z, nullptr, c); } g_upAt = slot << 8 | (g_upAt & 7);
     g_dev->CreateRenderTargetView(g_fieldMs ? g_fieldMs : g_t.field, nullptr, g_rtvHeap->GetCPUDescriptorHandleForHeapStart());
     { D3D12_CPU_DESCRIPTOR_HANDLE r = g_rtvHeap->GetCPUDescriptorHandleForHeapStart(); for (auto* z : g_t.z) { r.ptr += g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); g_dev->CreateRenderTargetView(z, nullptr, r); } }   // t_in is already set by the caller
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {}; d.pRootSignature = g_rs; d.SampleMask = ~0u; d.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; d.RasterizerState.CullMode = D3D12_CULL_MODE_NONE; d.RasterizerState.DepthClipEnable = TRUE; d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; d.NumRenderTargets = 1; d.SampleDesc.Count = rt.samples;
     auto& bl = d.BlendState.RenderTarget[0]; bl.BlendEnable = TRUE; bl.BlendOp = bl.BlendOpAlpha = D3D12_BLEND_OP_ADD; bl.SrcBlend = bl.DestBlend = bl.SrcBlendAlpha = bl.DestBlendAlpha = D3D12_BLEND_ONE; bl.RenderTargetWriteMask = 15;
     d.VS = { g_vs_drop, sizeof g_vs_drop }; d.PS = { g_ps_drop, sizeof g_ps_drop }; d.NumRenderTargets = 2; d.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT; d.RTVFormats[1] = FF; d.BlendState.IndependentBlendEnable = TRUE; d.BlendState.RenderTarget[1] = bl; bl.BlendOp = bl.BlendOpAlpha = D3D12_BLEND_OP_MIN; d.DSVFormat = df; d.DepthStencilState.DepthEnable = TRUE; d.DepthStencilState.DepthFunc = g_reversed ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_LESS_EQUAL;
     g_psoDrop = g_psoFull = g_psoSmooth = g_psoSmooth1 = nullptr; if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoDrop)))) return Fail("drop pipeline", hr);
+    d.VS = { g_vs_drop07, sizeof g_vs_drop07 }; d.PS = { g_ps_drop07, sizeof g_ps_drop07 }; if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoDrop07)))) return Fail("2007 drop pipeline", hr);
     d.VS = { g_vs_full, sizeof g_vs_full }; d.PS = { g_ps_smooth, sizeof g_ps_smooth }; d.NumRenderTargets = 1; d.RTVFormats[1] = DXGI_FORMAT_UNKNOWN; d.DSVFormat = DXGI_FORMAT_UNKNOWN; d.DepthStencilState.DepthEnable = FALSE; d.SampleDesc.Count = 1; d.BlendState = {}; bl.RenderTargetWriteMask = 15;
     if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoSmooth)))) return Fail("smoothing pipeline", hr);
     if (rt.samples > 1) { d.PS = { g_ps_smooth_ms, sizeof g_ps_smooth_ms }; if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoSmooth1)))) return Fail("smoothing pipeline", hr); } else g_psoSmooth1 = g_psoSmooth;
     bl.BlendEnable = TRUE; bl.BlendOp = bl.BlendOpAlpha = D3D12_BLEND_OP_ADD; bl.SrcBlendAlpha = bl.DestBlendAlpha = D3D12_BLEND_ONE; d.SampleDesc.Count = rt.samples; d.PS = { g_ps_full, sizeof g_ps_full }; d.RTVFormats[0] = rt.fmt; d.DSVFormat = DXGI_FORMAT_UNKNOWN; d.DepthStencilState.DepthEnable = FALSE; bl.SrcBlend = D3D12_BLEND_SRC_ALPHA; bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; bl.RenderTargetWriteMask = 7;
     if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoFull)))) return Fail("water pipeline", hr);
+    d.PS = { g_ps_full07, sizeof g_ps_full07 }; if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoFull07)))) return Fail("2007 water pipeline", hr);
     d.VS = { g_vs_globe, sizeof g_vs_globe }; d.DSVFormat = df; d.DepthStencilState.DepthEnable = TRUE; d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; bl.BlendEnable = FALSE; bl.RenderTargetWriteMask = 7;
     d.PS = { g_ps_globe, sizeof g_ps_globe }; bl.BlendEnable = TRUE; bl.SrcBlend = bl.SrcBlendAlpha = D3D12_BLEND_SRC1_ALPHA; bl.DestBlend = bl.DestBlendAlpha = D3D12_BLEND_INV_SRC1_ALPHA; bl.RenderTargetWriteMask = 15; d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;      // the scene's alpha is how far HD blurs; depth, so that the nearer of two glasses wins
     if (FAILED(hr = g_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&g_psoGlobe)))) return Fail("bowl pipeline", hr);
@@ -122,18 +153,22 @@ static void Paint(CL* c, State& s) {
     UINT n = (UINT)std::min<size_t>(d.size(), MAXD), u = ((g_upAt & 7) + 1) & 7, slot = g_upAt >> 8; g_upAt = slot << 8 | u; memcpy(g_upPtr[u] + SKY, d.data(), n * sizeof(Drop));
     static std::string skyIn[8]; if (skyIn[u] != world) { skyIn[u] = world; auto& sky = FogSky(world); for (UINT b : { u, 8 + u }) for (UINT i = 0; i < SKY; i++) g_upPtr[b][i] = sky.size() == SKY * 3 ? Drop{ sky[i * 3], sky[i * 3 + 1], sky[i * 3 + 2], 1 } : Drop{}; }
     static const float look[4][8] = { /* hues of the 2007 cave, ice and lava drop pictures; cloud had none */ { 4.4f, 1.6f, 0.9f, 0.9f, 0.04f, 0.20f, 0.55f, 0.9f }, { 4.2f, 2.8f, 0.5f, 0.9f, 0.02f, 0.27f, 0.85f, 0.9f }, { 5.0f, 1.0f, 0.9f, 0.9f, 0.02f, 0.36f, 0.42f, 0.9f }, { 4.4f, 1.4f, 0.7f, 0.7f, 0.03f, 0.27f, 0.70f, 0.8f } };
-    int k = world == "ice" ? 1 : world == "lava" ? 2 : world == "cloud" ? 3 : 0; float con[20] = { g_set.dropSize, (float)std::min(age, 0.0167), (float)rt.w, (float)rt.h }; memcpy(con + 4, look[k], 32); static LARGE_INTEGER t0; LARGE_INTEGER tn; QueryPerformanceCounter(&tn); if (!t0.QuadPart) t0 = tn; con[12] = (float)fmod(double(tn.QuadPart - t0.QuadPart) / g_freq.QuadPart, 1000.0); con[15] = g_set.ripple; con[16] = g_set.clear; con[17] = k ? 1.f : 0.f; con[18] = g_set.real; con[19] = (float)n;          // the 2007 cave water had hardly any colour: its drops did not pile up
+    int k = world == "ice" ? 1 : world == "lava" ? 2 : world == "cloud" ? 3 : 0; const bool old = g_set.real < 0.5f; float con[20] = { old ? g_set.size07 : g_set.dropSize, (float)std::min(age, 0.0167), (float)rt.w, (float)rt.h }; memcpy(con + 4, look[k], 32); static LARGE_INTEGER t0; LARGE_INTEGER tn; QueryPerformanceCounter(&tn); if (!t0.QuadPart) t0 = tn; con[12] = (float)fmod(double(tn.QuadPart - t0.QuadPart) / g_freq.QuadPart, 1000.0); con[15] = g_set.ripple; con[16] = g_set.bend07; con[17] = g_set.blue07; con[18] = g_set.real; con[19] = (float)n;
    
-    UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); D3D12_GPU_DESCRIPTOR_HANDLE tab = g_srvHeap->GetGPUDescriptorHandleForHeapStart(); tab.ptr += (UINT64)slot * 5 * inc; auto zTab = [&](int i) { D3D12_GPU_DESCRIPTOR_HANDLE h = tab; h.ptr += (UINT64)(2 + i) * inc; return h; };
+    UINT inc = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); D3D12_GPU_DESCRIPTOR_HANDLE tab = g_srvHeap->GetGPUDescriptorHandleForHeapStart(); tab.ptr += (UINT64)slot * 7 * inc; auto zTab = [&](int i) { D3D12_GPU_DESCRIPTOR_HANDLE h = tab; h.ptr += (UINT64)(2 + i) * inc; return h; };
     const auto RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SR = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; ID3D12Resource* scene = rt.res;
     auto copyScene = [&] { if (rt.samples > 1) { Bar(c, scene, RT, D3D12_RESOURCE_STATE_RESOLVE_SOURCE); Bar(c, g_t.copy, SR, D3D12_RESOURCE_STATE_RESOLVE_DEST); c->ResolveSubresource(g_t.copy, 0, scene, 0, rt.fmt); Bar(c, scene, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, RT); Bar(c, g_t.copy, D3D12_RESOURCE_STATE_RESOLVE_DEST, SR); }
     else { Bar(c, scene, RT, D3D12_RESOURCE_STATE_COPY_SOURCE); Bar(c, g_t.copy, SR, D3D12_RESOURCE_STATE_COPY_DEST); D3D12_TEXTURE_COPY_LOCATION a = {}, b = {}; a.pResource = g_t.copy; b.pResource = scene; a.Type = b.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; c->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); Bar(c, scene, D3D12_RESOURCE_STATE_COPY_SOURCE, RT); Bar(c, g_t.copy, D3D12_RESOURCE_STATE_COPY_DEST, SR); } };
     D3D12_VIEWPORT vp = { 0, 0, (float)rt.w, (float)rt.h, 0, 1 }; D3D12_RECT sc = { 0, 0, (LONG)rt.w, (LONG)rt.h }; D3D12_CPU_DESCRIPTOR_HANDLE fh = g_rtvHeap->GetCPUDescriptorHandleForHeapStart(); const float zero[4] = {};
-    auto mine = [&] { c->SetDescriptorHeaps(1, &g_srvHeap); c->SetGraphicsRootSignature(g_rs); c->SetGraphicsRootConstantBufferView(0, fr); c->SetGraphicsRoot32BitConstants(1, 20, con, 0); c->SetGraphicsRootShaderResourceView(2, g_up[u]->GetGPUVirtualAddress()); c->SetGraphicsRootDescriptorTable(3, tab); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); }; mine();
+    auto mine = [&] { c->SetDescriptorHeaps(1, &g_srvHeap); c->SetGraphicsRootSignature(g_rs); c->SetGraphicsRootConstantBufferView(0, fr); c->SetGraphicsRoot32BitConstants(1, 20, con, 0); c->SetGraphicsRootShaderResourceView(2, g_up[u]->GetGPUVirtualAddress()); c->SetGraphicsRootDescriptorTable(3, tab); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->SetGraphicsRootDescriptorTable(5, zTab(3)); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); }; mine();
+    if (!g_picSent) {                             // once: the two 2007 pictures go to the card
+        g_picSent = true; for (int k = 0; k < 2; k++) { UINT64 at = 0; for (UINT m = 0; m < (k ? 1u : 7u); m++) { const UINT z = k ? 256 : 64 >> m; D3D12_TEXTURE_COPY_LOCATION a = {}, b = {}; a.pResource = g_pic[k]; a.SubresourceIndex = m; b.pResource = g_picUp; b.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; b.PlacedFootprint.Footprint = { k ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R16G16_UNORM, z, z, 1, k ? 1024u : 256u };
+            if (k) for (UINT i = 0; i < 7; i++) at = (at + 256 * (64 >> i) + 511) / 512 * 512; b.PlacedFootprint.Offset = at; c->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); at = (at + 256 * z + 511) / 512 * 512; } Bar(c, g_pic[k], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); }
+    }
     const bool holo = !s.late.empty();
     if (n) { if (!g_fieldMs) Bar(c, g_t.field, SR, RT);
     D3D12_CPU_DESCRIPTOR_HANDLE zh[3]; for (int i = 0; i < 3; i++) { zh[i] = fh; zh[i].ptr += (SIZE_T)(i + 1) * g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); } const float far1[4] = { 1e6f, 0, 0, 0 }; Bar(c, g_t.z[0], SR, RT);
-    c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); D3D12_CPU_DESCRIPTOR_HANDLE two[2] = { zh[0], fh }; c->OMSetRenderTargets(2, two, FALSE, &s.sceneDs); c->ClearRenderTargetView(fh, zero, 0, nullptr); c->ClearRenderTargetView(zh[0], far1, 0, nullptr); c->SetPipelineState(g_psoDrop); c->DrawInstanced(4, g_set.real > 0 && g_set.spray > 0 ? n * 4 : n, 0, 0);
+    c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); D3D12_CPU_DESCRIPTOR_HANDLE two[2] = { zh[0], fh }; c->OMSetRenderTargets(2, two, FALSE, &s.sceneDs); c->ClearRenderTargetView(fh, zero, 0, nullptr); c->ClearRenderTargetView(zh[0], far1, 0, nullptr); c->SetPipelineState(old ? g_psoDrop07 : g_psoDrop); c->DrawInstanced(4, !old && g_set.spray > 0 ? n * 4 : n, 0, 0);
     if (g_fieldMs) { Bar(c, g_fieldMs, RT, D3D12_RESOURCE_STATE_RESOLVE_SOURCE); Bar(c, g_t.field, SR, D3D12_RESOURCE_STATE_RESOLVE_DEST); c->ResolveSubresource(g_t.field, 0, g_fieldMs, 0, DXGI_FORMAT_R16G16B16A16_FLOAT); Bar(c, g_t.field, D3D12_RESOURCE_STATE_RESOLVE_DEST, SR); Bar(c, g_fieldMs, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, RT); } else Bar(c, g_t.field, RT, SR);
     Bar(c, g_t.z[0], RT, SR); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     for (int i = 0; i < 4; i++) {                 // across, down, then both again at full detail
@@ -144,7 +179,7 @@ static void Paint(CL* c, State& s) {
         Bar(c, g_t.z[2], SR, D3D12_RESOURCE_STATE_COPY_SOURCE); D3D12_TEXTURE_COPY_LOCATION a = {}, b = {}; a.pResource = g_zBuf; a.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; a.PlacedFootprint.Footprint = { DXGI_FORMAT_R32_FLOAT, rt.w, rt.h, 1, g_zRow * 4 }; b.pResource = g_t.z[2];
         c->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); Bar(c, g_t.z[2], D3D12_RESOURCE_STATE_COPY_SOURCE, SR); Bar(c, g_zBuf, D3D12_RESOURCE_STATE_COPY_DEST, SR); Holograms(c, s, 0, true, gl); mine();
     }
-    copyScene(); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->OMSetRenderTargets(1, &s.sceneRt, FALSE, nullptr); c->SetPipelineState(g_psoFull); c->DrawInstanced(3, 1, 0, 0);
+    copyScene(); c->SetGraphicsRootDescriptorTable(4, zTab(2)); c->OMSetRenderTargets(1, &s.sceneRt, FALSE, nullptr); c->SetPipelineState(old ? g_psoFull07 : g_psoFull); c->DrawInstanced(3, 1, 0, 0);
     }
     if (holo) { Holograms(c, s, 1, n > 0, gl); mine(); }
     // The blue glasses (tubes, domes on water tanks, the cannon's bowl). Their buffer holds one line for each glass (its middle), then all corners.

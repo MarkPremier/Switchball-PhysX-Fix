@@ -1,25 +1,25 @@
-// Two rows of the mod's own on HD's settings page: "PhysX Water" and "Ball Physics". The installer adds the rows to help_settings.rml; the game
+// Three rows of the mod's own on HD's settings page: "PhysX Water", "PhysX Cloth" and "Ball Physics". The installer adds the rows to help_settings.rml; the game
 // itself moves the selection, plays the arrows and shows the help line of any row called ChooserN, so only what a row stands for is done here.
 #include "common.h"
 #include <cstring>
 struct Row { const char* id; int index, count; bool dom; };      // laid out like the game's own rows
-static Row g_rows[] = { { "Chooser7", 0, 2, true }, { "Chooser8", 0, 2, true } };
-static float* const g_value[] = { &g_set.real, &g_set.oldBall }; static BYTE* g_exe;
+static Row g_rows[] = { { "Chooser7", 0, 2, true }, { "Chooser8", 0, 2, true }, { "Chooser9", 0, 2, true } };
+static float* const g_value[] = { &g_set.real, &g_set.cloth, &g_set.oldBall }; static BYTE* g_exe;
 typedef void (*ShowF)(void*); typedef void (*ChangeF)(void*, const char*, int); typedef void* (*WriteF)(void*, int, void*);
 static ShowF o_show; static ChangeF o_change; static WriteF o_write;
 void ReadMenu() {                                // after settings.ini: what the player picked in the game wins
     FILE* f = _fsopen((g_dir + "menu.txt").c_str(), "r", _SH_DENYNO); if (!f) return; char k[32]; int v;
-    while (fscanf_s(f, " %31[^=]=%d", k, (unsigned)sizeof k, &v) == 2) { if (!strcmp(k, "water")) g_set.real = v ? 1.f : 0.f; else if (!strcmp(k, "ball")) g_set.oldBall = v ? 1.f : 0.f; } fclose(f);
+    while (fscanf_s(f, " %31[^=]=%d", k, (unsigned)sizeof k, &v) == 2) { if (!strcmp(k, "water")) g_set.real = v ? 1.f : 0.f; else if (!strcmp(k, "cloth")) g_set.cloth = v ? 1.f : 0.f; else if (!strcmp(k, "ball")) g_set.oldBall = v ? 1.f : 0.f; } fclose(f);
 }
 static void SaveMenu() {
     std::string p = g_dir + "menu.txt"; FILE* f = _fsopen(p.c_str(), "w", _SH_DENYWR); if (!f) { Log("menu.txt could not be written"); return; }
-    fprintf(f, "water=%d\nball=%d\n", g_set.real > 0, g_set.oldBall > 0); fclose(f);
+    fprintf(f, "water=%d\ncloth=%d\nball=%d\n", g_set.real > 0, g_set.cloth > 0, g_set.oldBall > 0); fclose(f);
 }
-static void H_Show(void* self) { o_show(self); ReadMenu(); for (int i = 0; i < 2; i++) { g_rows[i].index = *g_value[i] > 0; ((void (*)(const char*, int))(g_exe + 0x15280))(g_rows[i].id, g_rows[i].index); } }
+static void H_Show(void* self) { o_show(self); ReadMenu(); for (int i = 0; i < 3; i++) { g_rows[i].index = *g_value[i] > 0; ((void (*)(const char*, int))(g_exe + 0x15280))(g_rows[i].id, g_rows[i].index); } }
 static void H_Change(void* self, const char* id, int dir) {
-    for (int i = 0; i < 2; i++) if (id && !strcmp(id, g_rows[i].id)) {
+    for (int i = 0; i < 3; i++) if (id && !strcmp(id, g_rows[i].id)) {
         int was = g_rows[i].index; ((void (*)(Row*, int))(g_exe + 0x24c90))(&g_rows[i], dir); if (g_rows[i].index == was) return;
-        *g_value[i] = (float)g_rows[i].index; SaveMenu(); Log("menu: %s %d", i ? "2007 ball" : "realistic water", g_rows[i].index); return;
+        *g_value[i] = (float)g_rows[i].index; SaveMenu(); Log("menu: %s %d", i == 2 ? "2007 ball" : i ? "realistic cloth" : "realistic water", g_rows[i].index); return;
     }
     o_change(self, id, dir);
 }

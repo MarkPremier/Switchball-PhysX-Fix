@@ -12,7 +12,7 @@ if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_smooth /O3 /Fh out\ps_smooth.
 if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_smooth /DMSAA /O3 /Fh out\ps_smooth_ms.h /Vn g_ps_smooth_ms water.hlsl >nul || exit /b 1
 if not defined SKIP_fx fxc /nologo /T vs_5_1 /E vs_full /O3 /Fh out\vs_full.h /Vn g_vs_full water.hlsl >nul || exit /b 1
 if not defined SKIP_fx fxc /nologo /T ps_5_1 /E ps_full /O3 /Fh out\ps_full.h /Vn g_ps_full water.hlsl >nul || exit /b 1
-if not defined SKIP_fx for %%s in (vs_globe ps_globe) do (
+if not defined SKIP_fx for %%s in (vs_globe ps_globe vs_drop07 ps_drop07 ps_full07) do (
   for /f "tokens=1 delims=_" %%t in ("%%s") do fxc /nologo /T %%t_5_1 /E %%s /O3 /Fh out\%%s.h /Vn g_%%s water.hlsl >nul || exit /b 1
 )
 cl %CF% /MP water.cpp hooks.cpp render.cpp sound.cpp music.cpp bonus.cpp clothlook.cpp rope.cpp menu.cpp shadow.cpp bulb.cpp || exit /b 1

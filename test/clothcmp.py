@@ -1,6 +1,6 @@
 """python test/clothcmp.py out.png zoom <folder A> <folder B> d8_18 ... : the mod's cloth pictures of two test/rip.sh runs, A above B, with the real cloth texture if it is there"""
 import sys, struct, zlib, numpy as np
-import os; sys.path.insert(0,os.path.dirname(__file__)); a0=sys.argv; sys.argv=["x"]; import dds; sys.argv=a0; TX=dds.load("ren_cloth").astype(float)
+import os; sys.path.insert(0,os.path.dirname(__file__)); a0=sys.argv; sys.argv=["x"]; from dds import dds,unpack07; sys.argv=a0; TX=unpack07("common/graphic/texture/ren_cloth.dds"); TX=(dds(TX) if isinstance(TX,bytes) else TX).astype(float)
 S=640; K=float(sys.argv[2]); rows=[[],[]]
 def draw(p,uv,ix,g,first):
     a,e=.8,.95; R=np.array([[np.cos(a),0,-np.sin(a)],[-np.sin(e)*np.sin(a),np.cos(e),-np.sin(e)*np.cos(a)],[np.cos(e)*np.sin(a),np.sin(e),np.cos(e)*np.cos(a)]])

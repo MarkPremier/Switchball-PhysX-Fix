@@ -4,7 +4,7 @@ cbuffer cb_frame : register(b0) {              // the game's own per-frame block
     float4 sun_dir, sun_color, sun_spec_color, ambient_color, fill_dir, fill_color, eye_pos, jitter_xy, glass_color_start, glass_color_end, sky_tint;
     float4 proj_light_pos[4], proj_light_color[4]; row_major float4x4 proj_light_mtx[4]; uint4 proj_light_count; float4 time_fog_pad;      // y: how thick the fog is
 };
-cbuffer mine : register(b1) { float drop_size, ahead, screen_w, screen_h; float4 tint; float4 glow; float clock; float2 along; float ripple; float clear, pile, real, many; };
+cbuffer mine : register(b1) { float drop_size, ahead, screen_w, screen_h; float4 tint; float4 glow; float clock; float2 along; float ripple; float bend07, blue07, real, many; };
 struct Drop { float3 pos; float life; float3 vel; float density; };   // density here: twice a number that stays with the drop, plus 1 if it came from a cannon
 StructuredBuffer<Drop> drops : register(t0);
 // HD fades everything beyond 15 units into its picture of the sky (its world shader). The same formula for water and glass, which are drawn after that.
@@ -80,9 +80,6 @@ float3 Place(float2 at, float z) { return float3((at.x / screen_w * 2 - 1) / pro
 // HD keeps the scene as light and turns it into screen colours last (its rein() function). The 2007 game worked in screen colours, so its water formula needs this step and its reverse.
 float3 ToScreen(float3 x) { x = max(x, 0) * 2.6; return pow(x / (1 + x), 0.39) * 1.4 - 0.23; }
 float3 ToLight(float3 c) { float3 u = pow(clamp((c + 0.23) / 1.4, 0, 0.9), 1 / 0.39); return u / (1 - u) / 2.6; }
-float3 Mirror2007(float2 d) {                   // what its little reflection picture (ren_fluid_env) shows: violet, bright blue in the middle, one white spot
-    float2 q = clamp(d, -0.5, 0.5), s = q - float2(0.15, -0.25); return lerp(float3(0.22, 0.16, 0.41), float3(0.30, 0.50, 1.0), exp(-dot(q, q) * 16)) + exp(-dot(s, s) * 700) * 0.7;
-}
 // The realistic look (setting "real"): clear water that swallows red first, mirrors what is around it at flat angles, and turns white where it is fast and torn.
 float4 Real(float3 back, float2 uv, float4 f, float3 nw, float3 smooth_n, float3 vw, float3 l, float3 cv, float3 pa, float3 pb, float3 flow, float mix2, float thick, float foam, float day, float edge, float per_px) {
     float3 n = normalize(smooth_n + (nw - smooth_n) * 0.55), nv = mul(n, (float3x3)view_mtx); float3 all = ambient_color.rgb + sun_color.rgb * 0.55;
@@ -123,19 +120,31 @@ float4 ps_full(float4 at : SV_POSITION) : SV_TARGET {
     float2 bend = (cv.xy * 0.13 * ripple * saturate(dens) + mul(smooth_n, (float3x3)view_mtx).xy * 0.018 * saturate(thick * 3)) * float2(1, -1) * clamp(6 / z, 0.25, 1.6); bend.x *= screen_h / screen_w;
     float3 back = float3(scene.SampleLevel(smp, saturate(uv - bend * 1.1), 0).r, scene.SampleLevel(smp, saturate(uv - bend), 0).g, scene.SampleLevel(smp, saturate(uv - bend * 0.9), 0).b);   // 1.1, 1, 0.9: the 2007 colour split
     float3 l = normalize(sun_dir.xyz); if (l.y < 0) l = -l; float day = saturate(dot(nw, l)); float3 light = ambient_color.rgb + sun_color.rgb * (0.30 + 0.5 * day);
-    float3 lit = back * exp(-tint.rgb * thick * tint.w * (1 - clear));
-    lit += glow.rgb * light * (1 - exp(-thick * glow.w)) * 0.33333 * (1 - clear);
-    // The colour is the 2007 formula (ps_distort in distort.fx): red goes down and blue goes up, more where drops overlap and at crinkles.
-    if (real > 0.5) { float4 o = Real(back, uv, f, nw, smooth_n, vw, l, cv, pa, pb, flow, mix2, thick, foam, day, edge, per_px); return float4(Fogged(o.rgb, pw), o.a); }
-    float2 d = cv.xy * float2(1, -1) * 0.055 * saturate(dens); float i = min(abs(d.x + d.y) * 50, 1), heap = smoothstep(2.5, 7.0, f.w + (lerp(Noise(pa * 3.1), Noise(pb * 3.1), mix2) - 0.5) * 5) * smoothstep(0.3, 0.4, foam), boost = lerp(0.7, 1.5, pile) * saturate(dens) + 3 * heap * pile;   // one drop gave 1.5; piled-up drops added up, in patches
-    float3 seen = ToScreen(lit) + i * (Mirror2007(d * 4.5) * 1.2 - 0.03) * 0.20 * lerp(0.6, 1, pile) + (i * 0.70 + 0.30) * float3(-0.20, 0, 0.10) * boost;
-    lit = lerp(lit, ToLight(seen), clear);
-    float3 r = reflect(-vw, nw), sky = (ambient_color.rgb * 1.3 + sun_color.rgb * 0.25) * lerp(float3(0.30, 0.36, 0.42), float3(1, 1.02, 1.06), smoothstep(-0.3, 0.8, r.y));
-    float fres = 0.02 + 0.98 * pow(1 - saturate(dot(smooth_n, vw)), 5); float3 h = normalize(l + vw); float s = saturate(dot(nw, h));
-    lit = lerp(lit, sky * 0.33333, fres * lerp(0.65, 0.28, clear) * saturate(f.w));
-    lit += sun_spec_color.rgb * (pow(s, 48) * 0.10 + pow(s, 300) * 0.9) * saturate(f.w) * 0.33333;                 // the wide one is the 2007 shader's, the sharp one gives the glints
-    lit = lerp(lit, sky * 0.45, saturate(foam * lerp(0.55, 0.12, clear)));
-    return float4(Fogged(max(lit, 0), pw), edge);
+    float4 look = Real(back, uv, f, nw, smooth_n, vw, l, cv, pa, pb, flow, mix2, thick, foam, day, edge, per_px); return float4(Fogged(look.rgb, pw), look.a);
+}
+// ---- The 2007 look, drawn the way that game did it (its fluid.fx and distort.fx). Every drop is one picture that faces the camera, always the same one and always upright: a round patch of
+// crinkles (ren_waterdrop3). The drops only add up how far they bend the scene behind them. One step over the whole picture then bends it, takes red away and adds blue, more where drops
+// pile up. There is no surface, no foam and no light on it: over an even floor the water hardly shows, at every edge behind it the picture breaks up into specks.
+Texture2D<float2> crinkle : register(t4); Texture2D<float4> shine : register(t5); SamplerState wrap : register(s1);
+struct V7 { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float fade : TEXCOORD1; float z : TEXCOORD2; float blue : TEXCOORD3; };
+V7 vs_drop07(uint v : SV_VertexID, uint i : SV_InstanceID) {
+    Drop d = drops[SKY + i]; d.life -= (uint)(d.life * 0.5) * 2.0; bool gun = fmod(d.density, 2) > 0.5; float3 p = d.pos + d.vel * ahead; if (!gun) p.y += 0.1;      // 2007 lifts its drops by 0.1; not done for a jet, which would leave the barrel off its middle
+    V7 o; float3 c = mul(float4(p, 1), view_mtx).xyz; o.uv = float2(v & 1, v >> 1); o.z = c.z; o.fade = saturate(d.life * 2.5); o.blue = gun ? 1 : 0.35;      // measured: in the troughs the footage shows far less blue than in the jets
+    float r = drop_size * (gun ? 0.7 : 1);      // the jets in the 2007 footage are narrower than one tank drop
+    o.pos = mul(float4(c.xy + (o.uv * 2 - 1) * float2(1, -1) * r, c.z - (gun ? r * 0.5 : 0), 1), proj_mtx); if (c.z < 0.15) o.pos = float4(0, 0, -1, 1); return o;
+}
+Two ps_drop07(V7 i) {
+    float2 n = crinkle.Sample(wrap, i.uv) * 2 - 1; float a = abs(n.x) + abs(n.y); if (a < 5 / 255.0) discard;      // its alpha test
+    Two o; o.z = i.z; o.f = float4(n * 0.5 * bend07, 0.10, a * i.blue) * i.fade; return o;
+}
+float4 ps_full07(float4 at : SV_POSITION) : SV_TARGET {
+    float2 px = 1 / float2(screen_w, screen_h), uv = at.xy * px; float4 f = field.Load(int3(at.xy, 0)); if (f.w < 0.004) discard; float2 d = f.xy;
+    #define MIRRORED(k) (1 - abs(1 - abs(uv + d * (k))))
+    float3 back = float3(scene.SampleLevel(smp, MIRRORED(1.05), 0).r, scene.SampleLevel(smp, MIRRORED(1.0), 0).g, scene.SampleLevel(smp, MIRRORED(0.95), 0).b), was = ToScreen(back);
+    float z = Z(int2(at.xy)), fog = z > NONE ? 0 : min(saturate(time_fog_pad.y) * max(length(Place(at.xy, z)) - 15, 0), 0.95) * drops[0].life;
+    float i = min(50 * abs(d.x + d.y), 1); float3 env = shine.SampleLevel(wrap, d * 4.5 + 0.5, 0).rgb * (0.7 + min(f.z, 0.5));      // 0.5: what its ps_blob hands over however many drops there are
+    float3 now = was + (i * (env - 0.03) * 0.20 + (i * 0.70 + 0.30) * float3(-0.20, 0, 0.10) * f.w * blue07) * (1 - fog); now = clamp(now, 0, max(was, 1));
+    return float4(max(back + ToLight(now) - ToLight(was), 0), 1);
 }
 // ---- The water cannon's glass bowl as 2007 drew it: only its nearest skin, which bends the picture behind it and tints it blue. HD's two skins with pale edges are
 // taken out in bulb.cpp. Colours are worked out as they look on screen, like the 2007 shaders did, then turned back into HD's light values.

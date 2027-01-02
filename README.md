@@ -14,7 +14,7 @@ The 2007 game had four levels with flowing water that only players with a PhysX 
 - **The 2007 water sounds**, and the 2007 start of the Lava World music in its bonus level.
 - **Cloth that tears in the middle** under the Metalball, with frayed edges, and a pattern that stays still on the cloth. This works in HD's own single player levels too.
 - **Steadier shadows and smooth ropes**, in HD's own levels too: far shadows no longer pop in and out, and ropes are round and bend instead of being made of straight rods. Only the picture changes.
-- **Two rows on the game's settings page**: *PhysX Water* switches between a realistic look and the 2007 look, *Ball Physics* between HD's ball and the 2007 one. Both work at once, also in the middle of a level.
+- **Three rows on the game's settings page**: *PhysX Water* switches between a realistic look and the 2007 look, *PhysX Cloth* between realistic tears and the 2007 way, *Ball Physics* between HD's ball and the 2007 one. All work at once, also in the middle of a level.
 - **Open all worlds**: an optional button that unlocks all 30 single player levels. It can be undone.
 
 ## You need
@@ -62,7 +62,8 @@ In the game, on its own settings page:
 
 | Row | Choices |
 |---|---|
-| PhysX Water | **Realistic** (default): clear water with reflections, foam where it breaks up, and spray. **2007**: the bright blue look of the original. |
+| PhysX Water | **Realistic** (default): clear water with reflections, foam where it breaks up, and spray. **2007**: drawn the way the original did it, with its own two pictures: crinkled, nearly clear water that turns bright blue where it piles up. Both move and push the same, so every puzzle plays the same. |
+| PhysX Cloth | **Realistic** (default): the Metalball rips a hanging cloth open in the middle, with frayed edges. **2007**: the ball drops through and the cloth stays up with small, straight-edged rips, as in videos of the original with its PhysX effects. |
 | Ball Physics | **HD** (default). **2007**: the Marble and the Powerball are up to 11% heavier and have more grip, and in Sky, Ice and Cloud World the Marble keeps spinning longer. Lava World, the Airball and the Metalball are the same in both games. Races and co-op always use HD's ball. |
 
 Best times made with the 2007 ball are kept on your computer but not sent to the online leaderboards.
@@ -71,12 +72,13 @@ More, optional. Make a text file `physx_water\settings.ini` in the game folder w
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `rip` | 1 | 0: the Metalball tears cloth as in stock HD |
+| `rip` | 1 | 0: the Metalball tears cloth as in stock HD, also with *Realistic* |
 | `pin` | 1 | 0: the cloth pattern slides, as in stock HD |
 | `fray` | 1 | 0: large straight tears without frayed edges |
 | `spray` | 1 | 0: no fine spray around fast water (realistic look only) |
 | `cannonView` | 1 | camera while you man a water cannon. 1: from above and behind, as in 2007, 0: HD's, low behind the barrel |
 | `globe` | 2 | the blue glass in the PhysX levels: the water cannon's bowl, the dome on every water tank and the glass tubes. All of it fades into the distance like the rest of the level. 1: blue and bending what is behind it, as in 2007, with a smooth round outline, 2: the same with the 2007 models' own slightly angular outline, 0: HD's clear glass with its pale outline. Read when the game starts |
+| `size07`, `bend07`, `blue07` | 0.13, 0.03, 0.55 | the 2007 water look: size of a drop, how far it bends the picture behind it, how blue it is |
 | `puddle` | 0 | 1: cannon water lying thinly on a floor is drawn as one joined, smoother sheet |
 | `jetLow` | 0.15 | how much lower the jet of Cloud World 5's fixed cannon leaves the barrel, so that the large crate stops it instead of letting it over the top; it still reaches the rails at the same height. The barrel tips down with it, so that the water leaves from its middle. 0: as in the level file |
 | `cannonMouse` | 0.3 | how far a water cannon turns with the mouse. 1: as far as HD's normal cannon |
@@ -112,9 +114,9 @@ More are in `dll/common.h`.
 `PhysXLoader64.dll` is replaced by a small DLL that passes everything on to the original (kept as `PhysXLoader64_original.dll`) and adds the following:
 
 - **Water** (`dll/water.cpp`): software fluids of PhysX 2.8.4, the version that HD already ships. The mod finds the level's tanks, levers, cannons and wheels among the game's bodies, runs the emitters and drains, and hands the water's push to the ball itself, because software fluids do not move bodies.
-- **Drawing** (`dll/render.cpp`, `dll/water.hlsl`): the drops are drawn into the game's Direct3D 12 frame as one smooth surface.
+- **Drawing** (`dll/render.cpp`, `dll/water.hlsl`): the drops are drawn into the game's Direct3D 12 frame as one smooth surface. The 2007 look follows that game's `fluid.fx` and `distort.fx` instead: each drop is a small crinkled picture that only adds to how far the scene behind it is bent, and one step over the whole picture does the bending and the blue. Its two pictures are unpacked from your own 2007 game.
 - **Bonus levels** (`dll/bonus.cpp`): the new tiles start a level under HD's own number for custom levels, so nothing is recorded. For testing, a line such as `cloudworld5 5` in `physx_water\start.txt` starts that level at its savegate 5; without that file every level starts at its beginning.
-- **Settings page and ball** (`dll/menu.cpp`, `dll/ball.h`): two more rows of the kind the page already has. The 2007 values are given to the live ball, and HD's own are put back exactly.
+- **Settings page and ball** (`dll/menu.cpp`, `dll/ball.h`): three more rows of the kind the page already has. The 2007 values are given to the live ball, and HD's own are put back exactly.
 - **Water cannons** (`dll/water.cpp`): HD looks up the cannon's stand under the normal cannon's name, does not find it and leaves out the hinge that turns it left and right; here it finds it. Fire is held, not tapped. HD also holds the ball right in front of the nozzle, which breaks the jet into a wide spray; here the ball sits in the hatch and the jet stays narrow. In the game PhysX sometimes stops colliding cannon water with the level in one block of space, and the water then falls through walls and floors there. The mod notices drops that pass through something solid and stops them itself in that block.
 - **The cannon's bowl** (`dll/bulb.cpp`, `dll/water.hlsl`): HD compiles its shaders from text at start. Its two glass shaders are made to skip the bowls of the PhysX levels' water cannons, and the mod draws those itself: one skin that bends and tints the picture behind it. The bowl, the domes on the water tanks and the glass tubes of Cloud 5 and Ice 6 all use the 2007 shaders' own formula and numbers (`glass.fx`, `distort.fx`). 2007 worked out the view direction as if every glass stood at the level's origin, which gives the bowl its look: most of it shows what is well beside the cannon, and the picture turns over towards the rim. Only the glass and sun colours are measured from recordings, as the files do not hold them. The tubes stand 0.005 aside in the PhysX levels, because the regular Cloud 5 has 20 tubes in the same places and those must keep HD's glass. All of it, like the water, are faded with HD's own fog formula and sky picture. All other glass stays as HD has it.
 - **Ropes** (`dll/rope.cpp`): HD draws a rope as up to eight straight rods, so it has corners and its twist breaks at every joint. Here each rope is one round tube that bends through the same parts. Only the picture changes, not how ropes move.
